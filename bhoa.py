@@ -5,7 +5,8 @@ Semua varian memakai anggaran fitness dan populasi awal yang sama per seed.
 RNG dipisah per komponen supaya menyalakan satu operator tidak menggeser
 bilangan acak operator lain.
 
-Mode "matlab" mengikuti lampiran MATLAB MiarNaeimi dkk. (2021, hlm. 16).
+Mode "matlab" adalah alias adaptasi operasional penelitian yang dijelaskan
+pada proposal, dengan rujukan HOA MiarNaeimi dkk. (2021).
 Mode "text" dipakai pada pilot.
 """
 from __future__ import annotations
@@ -54,7 +55,7 @@ class BHOAParams:
 
     # posisi dan kecepatan
     x_init: float = 2.0               # inisialisasi X0 ~ U(-x_init, x_init)
-    x_bound: float = 4.0              # clipping posisi ke [-x_bound, x_bound]
+    x_bound: float = 4.0              # batas posisi dan kecepatan tersimpan (bukan V mentah)
     v_init: float = 0.5               # inisialisasi V0 ~ U(-v_init, v_init) utk roam iterasi-1
 
     # Levy flight
@@ -218,7 +219,7 @@ class BHOA:
                          v_prev: np.ndarray, best_x: np.ndarray,
                          mean_all: np.ndarray, mean_best: np.ndarray,
                          mean_worst: np.ndarray, w: float) -> np.ndarray:
-        """Kecepatan HOA versi lampiran MATLAB. Kelompok delta hanya grazing + roam."""
+        """Kecepatan adaptasi operasional utama. Kelompok delta memakai grazing + roam."""
         p, D = self.p, self.dim
         rho_g = self.rng_hoa.random(D)
         G = (p.g0 * w) * (p.l_graz + rho_g * (p.u_graz - p.l_graz)) * (pbest_xm - xm)

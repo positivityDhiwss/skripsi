@@ -10,6 +10,8 @@ CIC-IDS2017: pakai berkas uji terpisah, atau satu berkas yang dibagi 70:30.
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -28,11 +30,85 @@ def sha256_file(path: str, chunk: int = 1 << 20) -> str:
 
 
 def feature_hashes(df: pd.DataFrame, features: List[str]) -> np.ndarray:
-    """Hash per baris, untuk cek duplikat antar-partisi."""
+    """Hash fitur tanpa label, dengan representasi numerik yang konsisten."""
     # samakan tipe numerik, karena 80 (int) dan 80.0 (float) menghasilkan hash berbeda
-    x = df[features]
+    x = df[features].copy()
     x = x.astype({c: "float64" for c in x.select_dtypes(include="number").columns})
+    for col in x.select_dtypes(include="number").columns:
+        # -0.0 == 0.0; samakan pula inf dan representasi NaN sebelum hashing.
+        x[col] = x[col].replace([np.inf, -np.inf], np.nan)
+        x.loc[x[col] == 0, col] = 0.0
+        x.loc[x[col].isna(), col] = np.nan
     return pd.util.hash_pandas_object(x, index=False).to_numpy()
+
+
+def feature_overlap_audit(dev: pd.DataFrame, test: pd.DataFrame,
+                          features: List[str]) -> Dict:
+    """Audit irisan berdasarkan fitur; tidak menghapus baris dari kedua partisi."""
+    h_dev, h_test = feature_hashes(dev, features), feature_hashes(test, features)
+    overlap = np.intersect1d(h_dev, h_test)
+    in_dev, in_test = np.isin(h_dev, overlap), np.isin(h_test, overlap)
+    labels = pd.concat([
+        pd.DataFrame({"group": h_dev[in_dev], "y": dev.loc[in_dev, "y"].to_numpy()}),
+        pd.DataFrame({"group": h_test[in_test], "y": test.loc[in_test, "y"].to_numpy()}),
+    ], ignore_index=True)
+    conflicts = int((labels.groupby("group")["y"].nunique() > 1).sum())
+    return {
+        "definition": "feature_vectors_without_label_after_numeric_normalization",
+        "feature_columns": list(features),
+        "n_overlap_groups": int(len(overlap)),
+        "n_overlap_rows_dev": int(in_dev.sum()),
+        "n_overlap_rows_test": int(in_test.sum()),
+        "n_conflicting_label_overlap_groups": conflicts,
+        "policy": "report_only_keep_full_test_and_internal_test_dedup",
+    }
+
+
+def validate_cicids_manifest(manifest_path: str, dev_csv: str, test_csv: str) -> Dict:
+    """Validasi identitas dan protokol partisi; loader memeriksa isi dan irisan.
+
+    Checksum delapan masukan mentah dicatat sebagai provenans. Fungsi ini tidak
+    mengklaim telah membaca ulang berkas mentah yang tidak disediakan.
+    """
+    with open(manifest_path, encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    if manifest.get("schema_version") != 2 or manifest.get("protocol") != "cicids2017_sgkf10_nonpilot_v1":
+        raise ValueError("Manifest CIC harus berasal dari builder protokol SGKF utama versi 2.")
+    split = manifest.get("split", {})
+    if (split.get("method") != "StratifiedGroupKFold" or split.get("n_splits") != 10
+            or split.get("test_folds") != [0, 1, 2] or split.get("dev_folds") != list(range(3, 10))
+            or split.get("shuffle") is not True):
+        raise ValueError("Manifest CIC tidak menetapkan SGKF 10 lipatan dengan test 0–2.")
+    if manifest.get("missing_values_policy") != "inf_to_nan_preserved_for_train_median":
+        raise ValueError("Kebijakan nilai hilang manifest CIC tidak sesuai protokol.")
+    raw_files = manifest.get("raw_files", [])
+    if len(raw_files) != 8 or len({r.get("name") for r in raw_files}) != 8:
+        raise ValueError("Manifest CIC harus mencatat delapan CSV mentah yang berbeda.")
+    def valid_sha(value):
+        return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    for raw in raw_files:
+        if not valid_sha(raw.get("sha256")) or not isinstance(raw.get("rows"), int) or raw["rows"] <= 0:
+            raise ValueError("Identitas atau jumlah baris CSV mentah pada manifest tidak sah.")
+    if not valid_sha(manifest.get("pilot_sha256")):
+        raise ValueError("Checksum pilot tidak tersedia pada manifest CIC.")
+    overlaps = manifest.get("verified_zero_hash_overlap", {})
+    keys = ("pilot_vs_main_dev", "pilot_vs_main_test", "main_dev_vs_main_test")
+    if any(overlaps.get(key) != 0 for key in keys):
+        raise ValueError("Manifest tidak mencatat tiga pemeriksaan irisan nol.")
+    for name, path in (("main_dev", dev_csv), ("main_test", test_csv)):
+        entry = manifest.get(name, {})
+        if entry.get("sha256") != sha256_file(path):
+            raise ValueError(f"Checksum {name} tidak cocok dengan manifest CIC.")
+        if not isinstance(entry.get("rows"), int) or entry["rows"] <= 0:
+            raise ValueError(f"Jumlah baris {name} tidak sah pada manifest CIC.")
+    assignment = manifest.get("split_assignment", {})
+    assignment_name = assignment.get("path")
+    if not isinstance(assignment_name, str) or Path(assignment_name).name != assignment_name:
+        raise ValueError("Manifest harus menautkan berkas indeks partisi dalam folder yang sama.")
+    assignment_path = Path(manifest_path).resolve().parent / assignment_name
+    if not assignment_path.is_file() or assignment.get("sha256") != sha256_file(str(assignment_path)):
+        raise ValueError("Checksum berkas indeks partisi tidak cocok atau berkas tidak tersedia.")
+    return manifest
 
 
 def _stratified_group_split(df: pd.DataFrame, features: List[str], test_size: float,
@@ -75,8 +151,8 @@ class DatasetBundle:
 
 
 def load_unsw(train_csv: str, test_csv: str, dedup_dev: bool = True) -> DatasetBundle:
-    tr = pd.read_csv(train_csv)
-    te = pd.read_csv(test_csv)
+    tr = pd.read_csv(train_csv, float_precision="round_trip")
+    te = pd.read_csv(test_csv, float_precision="round_trip")
     info = {"files": {train_csv: sha256_file(train_csv), test_csv: sha256_file(test_csv)},
             "raw_rows_dev": len(tr), "raw_rows_test": len(te)}
     drop = [c for c in ("id", "attack_cat") if c in tr.columns]
@@ -103,13 +179,20 @@ def load_unsw(train_csv: str, test_csv: str, dedup_dev: bool = True) -> DatasetB
     te = te.reset_index(drop=True)
     te_dedup = te.drop_duplicates().reset_index(drop=True)
     info["rows_test_dedup"] = len(te_dedup)
+    info["duplicate_definition"] = "all_remaining_features_and_binary_label_after_numeric_normalization"
+    info["feature_overlap_dev_test"] = feature_overlap_audit(tr, te, num + cat)
+    info["feature_overlap_dev_test_dedup"] = feature_overlap_audit(tr, te_dedup, num + cat)
 
     return DatasetBundle("UNSW-NB15", tr, te, num, cat, info, test_dedup=te_dedup)
 
 
 def _clean_cicids_df(csv_path: str, label_col: str = "Label", benign: str = "BENIGN"):
-    df = pd.read_csv(csv_path, low_memory=False)
+    df = pd.read_csv(csv_path, low_memory=False, float_precision="round_trip")
     df.columns = [c.strip() for c in df.columns]
+    if df.columns.duplicated().any():
+        raise ValueError("Nama kolom CIC tidak unik setelah spasi dihapus.")
+    if label_col not in df.columns or df[label_col].isna().any() or df[label_col].astype(str).str.strip().eq("").any():
+        raise ValueError("Kolom label CIC harus tersedia dan tidak boleh kosong.")
     raw_rows = len(df)
     id_cols = [c for c in ("Flow ID", "Source IP", "Source Port", "Destination IP",
                            "Timestamp", "External IP", "Fwd Header Length.1") if c in df.columns]
@@ -135,11 +218,16 @@ def _clean_cicids_df(csv_path: str, label_col: str = "Label", benign: str = "BEN
 
 def load_cicids(csv_path: str, test_size: float = 0.30, split_seed: int = 2026,
                 label_col: str = "Label", benign: str = "BENIGN",
-                test_csv: Optional[str] = None) -> DatasetBundle:
+                test_csv: Optional[str] = None,
+                manifest_path: Optional[str] = None) -> DatasetBundle:
     """Jika test_csv diisi, csv_path menjadi data pengembangan dan keduanya
     wajib tidak beririsan. Jika tidak, csv_path dibagi 70:30.
     """
+    if manifest_path is not None and test_csv is None:
+        raise ValueError("Manifest CIC utama memerlukan berkas dev dan test terpisah.")
     if test_csv is not None:
+        manifest = (validate_cicids_manifest(manifest_path, csv_path, test_csv)
+                    if manifest_path is not None else None)
         dev, feats, meta_dev = _clean_cicids_df(csv_path, label_col=label_col, benign=benign)
         test, feats_te, meta_te = _clean_cicids_df(test_csv, label_col=label_col, benign=benign)
         if feats != feats_te:
@@ -162,6 +250,18 @@ def load_cicids(csv_path: str, test_size: float = 0.30, split_seed: int = 2026,
             "feature_hash_overlap_dev_test": overlap,
             "destination_port_retained": meta_dev["destination_port_retained"],
         }
+        if manifest is not None:
+            for name, frame, hashes in (("main_dev", dev, h_dev), ("main_test", test, h_te)):
+                entry = manifest[name]
+                actual_classes = {str(int(k)): int(v) for k, v in frame["y"].value_counts().sort_index().items()}
+                group_digest = hashlib.sha256(np.sort(np.asarray(list(hashes), dtype="<u8")).tobytes()).hexdigest()
+                if (entry["rows"] != len(frame) or entry.get("groups") != len(hashes)
+                        or entry.get("class_counts") != actual_classes
+                        or entry.get("feature_group_set_sha256") != group_digest):
+                    raise ValueError(f"Jumlah baris/kelompok/kelas {name} berbeda dari manifest CIC.")
+            info["partition_manifest"] = manifest
+            info["partition_manifest_path"] = manifest_path
+            info["partition_manifest_sha256"] = sha256_file(manifest_path)
         return DatasetBundle("CIC-IDS2017", dev, test, feats, [], info)
 
     data, feats, meta = _clean_cicids_df(csv_path, label_col=label_col, benign=benign)

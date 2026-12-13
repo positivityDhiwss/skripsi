@@ -1,43 +1,185 @@
 # Ablasi Lévy Flight pada BHOA untuk Seleksi Fitur NIDS
 
-Kode skripsi: studi ablasi Lévy Flight (LF) dan Local Search (LS) pada Binary Horse Herd
-Optimization Algorithm, diuji pada UNSW-NB15 dan CIC-IDS2017.
+Kode skripsi S1 Ilmu Komputer UGM: studi ablasi Lévy Flight (LF) dan Local Search
+(LS) pada Binary Horse Herd Optimization Algorithm, dengan UNSW-NB15 dan
+CIC-IDS2017. Revisi 10 Desember 2026 menyelaraskan alur data, statistik, dan
+pelaporan eksperimen dengan proposal.
 
 | Varian | LF | LS |
 |---|---|---|
-| V0 | - | - |
-| V1 | ya | - |
-| V2 | - | ya |
+| V0 | tidak | tidak |
+| V1 | ya | tidak |
+| V2 | tidak | ya |
 | V3 | ya | ya |
 
-## Berkas
+## Menyiapkan lingkungan
 
-- `bhoa.py` : algoritma BHOA
-- `data.py` : pemuatan data, split, prapemrosesan
-- `evaluation.py` : fitness (5-NN) dan metrik uji
-- `stats_analysis.py` : Wilcoxon, bootstrap, uji permutasi, Holm
-- `run_pilot.py` : menjalankan eksperimen
-- `build_cicids_disjoint.py` : membuat data dev/test CIC-IDS2017
-- `sanity_check.py` : cek implementasi pada data kecil
+Gunakan Python 3.12. Lingkungan revisi diuji dengan Python 3.12.16 dan versi
+dependensi dalam `requirements.txt`. Lingkungan ini berbeda dari pilot
+historis; berkas hasil pilot tidak ditimpa oleh perbaikan kode.
 
-## Cara menjalankan
-
-Clone ke folder bernama `ablation_bhoa`, lalu jalankan dari folder induknya.
-Dataset CSV diletakkan di folder induk tersebut.
+Clone ke folder `ablation_bhoa`. Jalankan perintah modul dari folder induknya.
+Contoh berikut berlaku untuk PowerShell; perintah modul satu baris juga dapat
+digunakan pada shell lain.
 
 ```powershell
-py -3.10 -m ablation_bhoa.sanity_check
+git clone https://github.com/positivityDhiwss/skripsi.git ablation_bhoa
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r ablation_bhoa/requirements.txt
+python -m ablation_bhoa.sanity_check
+```
 
-py -3.10 -m ablation_bhoa.build_cicids_disjoint `
+Jika revisi diterima sebagai patch, terapkan pada salinan commit acuan
+`570a9c96f1889792c785826a26fd806b649af7aa` sebelum menjalankan perintah di bawah.
+Periksa patch terlebih dahulu dengan `git apply --check` dari direktori
+repositori, lalu gunakan `git apply` pada berkas yang sama. Versi sumber aktual
+dan keadaan perubahan lokal selalu dicatat dalam `run_config.json`.
+
+## Memilih profil
+
+Profil wajib dipilih agar parameter pilot dan utama tidak tercampur.
+
+| Profil | Seed | Anggaran | Mode HOA | Skala LF | Latih akhir | Bootstrap |
+|---|---:|---:|---|---:|---:|---:|
+| `main` | 30 | 1.500 | `matlab` | 0,05 | 20.000 | 10.000 |
+| `pilot` | 5 | 600 | `text` | 1,0 | 5.000 | 10.000 |
+| `quick` | 2 | 300 | `matlab` | 0,05 | 5.000 | 2.000 |
+| `custom` | dapat diatur | dapat diatur | dapat diatur | dapat diatur | dapat diatur | dapat diatur |
+
+Nilai bersama: populasi 20, data pencarian 2.000, rasio validasi 0,30, 5-NN,
+alpha 0,99, empat thread, dan satu kandidat LS per putaran. Nilai profil
+`main`, `pilot`, dan `quick` dikunci; gunakan `custom` untuk uji di luar protokol.
+`--quick` tetap tersedia sebagai alias `--profile quick`. Seed default dimulai
+dari 1000. Profil utama dengan dua dataset menghasilkan 240 pencarian.
+
+Profil `pilot` merekonstruksi parameter historis, termasuk menonaktifkan
+deduplikasi dev UNSW. Profil ini tidak menjamin keluaran bit-identik dengan
+eksekusi November karena versi sumber dan lingkungan historis belum tercatat
+lengkap. `quick` bukan reproduksi pilot lima seed.
+
+## Menyiapkan CIC-IDS2017 utama
+
+Sediakan tepat delapan CSV mentah MachineLearningCVE dalam satu folder dan
+CSV pilot yang benar-benar digunakan. Letakkan keluaran di luar folder mentah.
+
+```powershell
+python -m ablation_bhoa.build_cicids_disjoint `
     --raw-dir "C:\path\ke\MachineLearningCVE" `
-    --pilot-csv "CICIDS2017_clean_5pct.csv"
+    --pilot-csv "CICIDS2017_clean_5pct.csv" `
+    --out-dev "CICIDS2017_main_dev.csv" `
+    --out-test "CICIDS2017_main_test.csv"
+```
 
-# uji cepat
-py -3.10 -m ablation_bhoa.run_pilot --dataset both --quick
+Builder melakukan langkah berikut.
 
-# eksperimen utama (30 seed, anggaran 1500)
-py -3.10 -m ablation_bhoa.run_pilot --dataset both --seeds 30 `
+1. Menyamakan kolom, label biner, dan representasi numerik; inf menjadi NaN.
+   NaN dipertahankan untuk imputasi dari data latih. Duplikat didefinisikan
+   berdasarkan fitur dan label biner setelah normalisasi.
+2. Mengecualikan seluruh kelompok fitur yang ditemukan pada pilot. Hash fitur
+   tidak memasukkan label, sehingga kelompok dengan konflik label tetap utuh.
+3. Mengambil subsampel kelompok dengan target total 126.039 baris dari pool
+   non-pilot, menggunakan seed 202601. Alokasi proporsional jumlah kelompok
+   dilakukan pada strata normal, serangan, dan konflik label. Kelompok utuh
+   dapat membuat jumlah baris mendekati target.
+4. Membagi sampel dengan SGKF sepuluh lipatan, shuffle dan seed 202601.
+   Lipatan 0–2 selalu menjadi test, sedangkan 3–9 menjadi dev. Tidak ada
+   pemilihan lipatan berdasarkan hasil klasifikasi. Target dev/test
+   88.227/37.812 menyatakan rasio sekitar 70:30, bukan jaminan jumlah persis.
+5. Memastikan tidak ada irisan hash pilot–dev, pilot–test, maupun dev–test.
+
+Manifest bernama `CICIDS2017_main_test_manifest.json` (mengikuti nama test).
+Manifest mencatat checksum masukan/keluaran, ukuran aktual, kelas, kelompok,
+nilai hilang, seed, lingkungan, dan protokol pembagian. Berkas pendamping
+`CICIDS2017_main_test_split_indices.csv` menyimpan indeks pool, kelompok, dan
+lipatan. Profil utama menolak manifest lama atau checksum yang tidak cocok.
+Jika file utama pernah dibuat dengan builder lama, buat kembali dengan
+protokol ini dan nama keluaran baru.
+
+## Menjalankan eksperimen
+
+Simpan dua CSV UNSW dan CSV CIC pada folder induk atau berikan path masing-masing.
+Direktori keluaran harus baru; hasil yang sudah ada tidak ditimpa.
+
+```powershell
+# Uji cepat
+python -m ablation_bhoa.run_pilot --profile quick --dataset both --out results/quick_01
+
+# Parameter pilot historis
+python -m ablation_bhoa.run_pilot --profile pilot --dataset both --out results/pilot_config_01
+
+# Eksperimen utama
+python -m ablation_bhoa.run_pilot --profile main --dataset both `
     --cicids CICIDS2017_main_dev.csv `
     --cicids-test CICIDS2017_main_test.csv `
-    --out results/main_ablation
+    --cicids-manifest CICIDS2017_main_test_manifest.json `
+    --out results/main_01
 ```
+
+Profil utama menolak data pengembangan yang tidak cukup untuk pencarian
+2.000 baris dan latih akhir 20.000 baris. Jumlah search-train/validation dapat
+mendekati 1.400/600 karena kelompok fitur dipertahankan. Ukuran aktual dicatat.
+
+Pada UNSW, dev dideduplikasi secara internal; test utuh dan `test_dedup` tetap
+dievaluasi. `dataset_info.feature_overlap_dev_test` mencatat irisan fitur
+lintaspartisi serta konflik label. Audit ini tidak menghapus baris test.
+Jika terdapat irisan, laporkan nilainya dan batas penafsiran generalisasi.
+`test_dedup` hanya berarti deduplikasi internal test.
+
+## Statistik dan pelaporan waktu
+
+Wilcoxon menggunakan distribusi tanda kondisional atas midrank nonnol melalui
+pemrograman dinamis. Contoh `[1, -7, -6, 7, -2]` menghasilkan nilai-p 0,6875.
+Jika semua selisih nol, ukuran efek rank-biserial tidak terdefinisi dan diberi
+status `undefined_all_zero`; nilai-p tetap 1.
+
+Wilcoxon adalah pilihan awal untuk efek sederhana. Uji tanda dapat dipilih
+dengan `--primary-test sign --primary-test-reason "alasan metodologis"`.
+Metode dan alasan harus ditetapkan sebelum melihat nilai-p; kode tidak memilih
+uji berdasarkan signifikansi atau uji pendahuluan otomatis. Interaksi tetap
+memakai sign-flip. Klaim inferensial tetap memerlukan asumsi yang dijelaskan
+dalam proposal.
+
+Bootstrap utama memakai 10.000 replikasi dan seed 2026, diinisialisasi ulang
+per kontras. Sign-flip eksak dipakai untuk n ≤ 16; pada 30 seed digunakan
+100.000 pengacakan, seed 54321, dan koreksi tambah-satu. Holm mengoreksi tiga
+kontras per metrik/dataset; fitness konfirmatori, metrik lain eksploratif.
+Analisis menolak blok hilang, duplikat, dataset campuran, dan nilai tidak finite.
+
+Evaluasi akhir selalu melakukan fit/predict baru, termasuk untuk mask yang
+berulang. Cache fitness pencarian tetap aktif dan setiap cache hit tetap
+menghabiskan satu permintaan anggaran. `search_wall_s` dan waktu evaluasi
+akhir merupakan pengukuran terpisah.
+
+## Keluaran dan pemulihan catatan
+
+`run_config.json` ditulis sebelum pencarian, berisi parameter, daftar seed,
+metode statistik, versi dependensi, commit/hash sumber, identitas data, dan
+ukuran aktual. Status `complete` baru ditulis setelah seluruh keluaran selesai.
+Setiap percobaan menyimpan `runs.partial.csv` serta jejak dan diagnostik dalam
+`checkpoints/`. Bila proses terputus, catatan yang selesai tetap tersedia;
+status `running` tidak boleh dianggap sebagai eksperimen lengkap. Pemulihan
+otomatis untuk melanjutkan proses belum diimplementasikan.
+
+## Pengujian revisi
+
+Dari direktori repositori:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Tes memeriksa distribusi statistik terhadap enumerasi independen, pengaman
+masukan, pembagian kelompok dan manifest, audit UNSW, waktu evaluasi baru,
+profil eksekusi, serta penyimpanan hasil ketika proses terputus. Fixture memakai
+data sintetis. Keberhasilan tes tidak menggantikan pemeriksaan dataset asli
+atau pelaksanaan 240 pencarian utama.
+
+## Definisi operasional BHOA
+
+Nama internal `matlab` dipertahankan sebagai alias adaptasi operasional utama.
+Kecepatan mentah dipakai untuk langkah posisi, sedangkan versi yang disimpan
+untuk roam berikutnya dipotong ke ±4. Posisi setelah gangguan LF juga dipotong
+ke ±4. Anggota pengganti dari LS menerima kecepatan nol. Peluruhan dievaluasi
+pada awal putaran dari proporsi anggaran yang telah digunakan. Revisi ini
+memperjelas aturan tersebut tanpa mengubah gerak dasar optimizer.

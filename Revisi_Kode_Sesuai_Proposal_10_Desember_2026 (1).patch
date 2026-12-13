@@ -1,0 +1,2015 @@
+diff --git a/README.md b/README.md
+index f236eb5..f1839e8 100644
+--- a/README.md
++++ b/README.md
+@@ -1,43 +1,185 @@
+ # Ablasi Lévy Flight pada BHOA untuk Seleksi Fitur NIDS
+ 
+-Kode skripsi: studi ablasi Lévy Flight (LF) dan Local Search (LS) pada Binary Horse Herd
+-Optimization Algorithm, diuji pada UNSW-NB15 dan CIC-IDS2017.
++Kode skripsi S1 Ilmu Komputer UGM: studi ablasi Lévy Flight (LF) dan Local Search
++(LS) pada Binary Horse Herd Optimization Algorithm, dengan UNSW-NB15 dan
++CIC-IDS2017. Revisi 10 Desember 2026 menyelaraskan alur data, statistik, dan
++pelaporan eksperimen dengan proposal.
+ 
+ | Varian | LF | LS |
+ |---|---|---|
+-| V0 | - | - |
+-| V1 | ya | - |
+-| V2 | - | ya |
++| V0 | tidak | tidak |
++| V1 | ya | tidak |
++| V2 | tidak | ya |
+ | V3 | ya | ya |
+ 
+-## Berkas
++## Menyiapkan lingkungan
+ 
+-- `bhoa.py` : algoritma BHOA
+-- `data.py` : pemuatan data, split, prapemrosesan
+-- `evaluation.py` : fitness (5-NN) dan metrik uji
+-- `stats_analysis.py` : Wilcoxon, bootstrap, uji permutasi, Holm
+-- `run_pilot.py` : menjalankan eksperimen
+-- `build_cicids_disjoint.py` : membuat data dev/test CIC-IDS2017
+-- `sanity_check.py` : cek implementasi pada data kecil
++Gunakan Python 3.12. Lingkungan revisi diuji dengan Python 3.12.16 dan versi
++dependensi dalam `requirements.txt`. Lingkungan ini berbeda dari pilot
++historis; berkas hasil pilot tidak ditimpa oleh perbaikan kode.
+ 
+-## Cara menjalankan
+-
+-Clone ke folder bernama `ablation_bhoa`, lalu jalankan dari folder induknya.
+-Dataset CSV diletakkan di folder induk tersebut.
++Clone ke folder `ablation_bhoa`. Jalankan perintah modul dari folder induknya.
++Contoh berikut berlaku untuk PowerShell; perintah modul satu baris juga dapat
++digunakan pada shell lain.
+ 
+ ```powershell
+-py -3.10 -m ablation_bhoa.sanity_check
++git clone https://github.com/positivityDhiwss/skripsi.git ablation_bhoa
++py -3.12 -m venv .venv
++.\.venv\Scripts\Activate.ps1
++python -m pip install -r ablation_bhoa/requirements.txt
++python -m ablation_bhoa.sanity_check
++```
++
++Jika revisi diterima sebagai patch, terapkan pada salinan commit acuan
++`570a9c96f1889792c785826a26fd806b649af7aa` sebelum menjalankan perintah di bawah.
++Periksa patch terlebih dahulu dengan `git apply --check` dari direktori
++repositori, lalu gunakan `git apply` pada berkas yang sama. Versi sumber aktual
++dan keadaan perubahan lokal selalu dicatat dalam `run_config.json`.
++
++## Memilih profil
++
++Profil wajib dipilih agar parameter pilot dan utama tidak tercampur.
++
++| Profil | Seed | Anggaran | Mode HOA | Skala LF | Latih akhir | Bootstrap |
++|---|---:|---:|---|---:|---:|---:|
++| `main` | 30 | 1.500 | `matlab` | 0,05 | 20.000 | 10.000 |
++| `pilot` | 5 | 600 | `text` | 1,0 | 5.000 | 10.000 |
++| `quick` | 2 | 300 | `matlab` | 0,05 | 5.000 | 2.000 |
++| `custom` | dapat diatur | dapat diatur | dapat diatur | dapat diatur | dapat diatur | dapat diatur |
++
++Nilai bersama: populasi 20, data pencarian 2.000, rasio validasi 0,30, 5-NN,
++alpha 0,99, empat thread, dan satu kandidat LS per putaran. Nilai profil
++`main`, `pilot`, dan `quick` dikunci; gunakan `custom` untuk uji di luar protokol.
++`--quick` tetap tersedia sebagai alias `--profile quick`. Seed default dimulai
++dari 1000. Profil utama dengan dua dataset menghasilkan 240 pencarian.
++
++Profil `pilot` merekonstruksi parameter historis, termasuk menonaktifkan
++deduplikasi dev UNSW. Profil ini tidak menjamin keluaran bit-identik dengan
++eksekusi November karena versi sumber dan lingkungan historis belum tercatat
++lengkap. `quick` bukan reproduksi pilot lima seed.
++
++## Menyiapkan CIC-IDS2017 utama
+ 
+-py -3.10 -m ablation_bhoa.build_cicids_disjoint `
++Sediakan tepat delapan CSV mentah MachineLearningCVE dalam satu folder dan
++CSV pilot yang benar-benar digunakan. Letakkan keluaran di luar folder mentah.
++
++```powershell
++python -m ablation_bhoa.build_cicids_disjoint `
+     --raw-dir "C:\path\ke\MachineLearningCVE" `
+-    --pilot-csv "CICIDS2017_clean_5pct.csv"
++    --pilot-csv "CICIDS2017_clean_5pct.csv" `
++    --out-dev "CICIDS2017_main_dev.csv" `
++    --out-test "CICIDS2017_main_test.csv"
++```
++
++Builder melakukan langkah berikut.
++
++1. Menyamakan kolom, label biner, dan representasi numerik; inf menjadi NaN.
++   NaN dipertahankan untuk imputasi dari data latih. Duplikat didefinisikan
++   berdasarkan fitur dan label biner setelah normalisasi.
++2. Mengecualikan seluruh kelompok fitur yang ditemukan pada pilot. Hash fitur
++   tidak memasukkan label, sehingga kelompok dengan konflik label tetap utuh.
++3. Mengambil subsampel kelompok dengan target total 126.039 baris dari pool
++   non-pilot, menggunakan seed 202601. Alokasi proporsional jumlah kelompok
++   dilakukan pada strata normal, serangan, dan konflik label. Kelompok utuh
++   dapat membuat jumlah baris mendekati target.
++4. Membagi sampel dengan SGKF sepuluh lipatan, shuffle dan seed 202601.
++   Lipatan 0–2 selalu menjadi test, sedangkan 3–9 menjadi dev. Tidak ada
++   pemilihan lipatan berdasarkan hasil klasifikasi. Target dev/test
++   88.227/37.812 menyatakan rasio sekitar 70:30, bukan jaminan jumlah persis.
++5. Memastikan tidak ada irisan hash pilot–dev, pilot–test, maupun dev–test.
++
++Manifest bernama `CICIDS2017_main_test_manifest.json` (mengikuti nama test).
++Manifest mencatat checksum masukan/keluaran, ukuran aktual, kelas, kelompok,
++nilai hilang, seed, lingkungan, dan protokol pembagian. Berkas pendamping
++`CICIDS2017_main_test_split_indices.csv` menyimpan indeks pool, kelompok, dan
++lipatan. Profil utama menolak manifest lama atau checksum yang tidak cocok.
++Jika file utama pernah dibuat dengan builder lama, buat kembali dengan
++protokol ini dan nama keluaran baru.
++
++## Menjalankan eksperimen
++
++Simpan dua CSV UNSW dan CSV CIC pada folder induk atau berikan path masing-masing.
++Direktori keluaran harus baru; hasil yang sudah ada tidak ditimpa.
++
++```powershell
++# Uji cepat
++python -m ablation_bhoa.run_pilot --profile quick --dataset both --out results/quick_01
+ 
+-# uji cepat
+-py -3.10 -m ablation_bhoa.run_pilot --dataset both --quick
++# Parameter pilot historis
++python -m ablation_bhoa.run_pilot --profile pilot --dataset both --out results/pilot_config_01
+ 
+-# eksperimen utama (30 seed, anggaran 1500)
+-py -3.10 -m ablation_bhoa.run_pilot --dataset both --seeds 30 `
++# Eksperimen utama
++python -m ablation_bhoa.run_pilot --profile main --dataset both `
+     --cicids CICIDS2017_main_dev.csv `
+     --cicids-test CICIDS2017_main_test.csv `
+-    --out results/main_ablation
++    --cicids-manifest CICIDS2017_main_test_manifest.json `
++    --out results/main_01
++```
++
++Profil utama menolak data pengembangan yang tidak cukup untuk pencarian
++2.000 baris dan latih akhir 20.000 baris. Jumlah search-train/validation dapat
++mendekati 1.400/600 karena kelompok fitur dipertahankan. Ukuran aktual dicatat.
++
++Pada UNSW, dev dideduplikasi secara internal; test utuh dan `test_dedup` tetap
++dievaluasi. `dataset_info.feature_overlap_dev_test` mencatat irisan fitur
++lintaspartisi serta konflik label. Audit ini tidak menghapus baris test.
++Jika terdapat irisan, laporkan nilainya dan batas penafsiran generalisasi.
++`test_dedup` hanya berarti deduplikasi internal test.
++
++## Statistik dan pelaporan waktu
++
++Wilcoxon menggunakan distribusi tanda kondisional atas midrank nonnol melalui
++pemrograman dinamis. Contoh `[1, -7, -6, 7, -2]` menghasilkan nilai-p 0,6875.
++Jika semua selisih nol, ukuran efek rank-biserial tidak terdefinisi dan diberi
++status `undefined_all_zero`; nilai-p tetap 1.
++
++Wilcoxon adalah pilihan awal untuk efek sederhana. Uji tanda dapat dipilih
++dengan `--primary-test sign --primary-test-reason "alasan metodologis"`.
++Metode dan alasan harus ditetapkan sebelum melihat nilai-p; kode tidak memilih
++uji berdasarkan signifikansi atau uji pendahuluan otomatis. Interaksi tetap
++memakai sign-flip. Klaim inferensial tetap memerlukan asumsi yang dijelaskan
++dalam proposal.
++
++Bootstrap utama memakai 10.000 replikasi dan seed 2026, diinisialisasi ulang
++per kontras. Sign-flip eksak dipakai untuk n ≤ 16; pada 30 seed digunakan
++100.000 pengacakan, seed 54321, dan koreksi tambah-satu. Holm mengoreksi tiga
++kontras per metrik/dataset; fitness konfirmatori, metrik lain eksploratif.
++Analisis menolak blok hilang, duplikat, dataset campuran, dan nilai tidak finite.
++
++Evaluasi akhir selalu melakukan fit/predict baru, termasuk untuk mask yang
++berulang. Cache fitness pencarian tetap aktif dan setiap cache hit tetap
++menghabiskan satu permintaan anggaran. `search_wall_s` dan waktu evaluasi
++akhir merupakan pengukuran terpisah.
++
++## Keluaran dan pemulihan catatan
++
++`run_config.json` ditulis sebelum pencarian, berisi parameter, daftar seed,
++metode statistik, versi dependensi, commit/hash sumber, identitas data, dan
++ukuran aktual. Status `complete` baru ditulis setelah seluruh keluaran selesai.
++Setiap percobaan menyimpan `runs.partial.csv` serta jejak dan diagnostik dalam
++`checkpoints/`. Bila proses terputus, catatan yang selesai tetap tersedia;
++status `running` tidak boleh dianggap sebagai eksperimen lengkap. Pemulihan
++otomatis untuk melanjutkan proses belum diimplementasikan.
++
++## Pengujian revisi
++
++Dari direktori repositori:
++
++```powershell
++python -m unittest discover -s tests -v
+ ```
++
++Tes memeriksa distribusi statistik terhadap enumerasi independen, pengaman
++masukan, pembagian kelompok dan manifest, audit UNSW, waktu evaluasi baru,
++profil eksekusi, serta penyimpanan hasil ketika proses terputus. Fixture memakai
++data sintetis. Keberhasilan tes tidak menggantikan pemeriksaan dataset asli
++atau pelaksanaan 240 pencarian utama.
++
++## Definisi operasional BHOA
++
++Nama internal `matlab` dipertahankan sebagai alias adaptasi operasional utama.
++Kecepatan mentah dipakai untuk langkah posisi, sedangkan versi yang disimpan
++untuk roam berikutnya dipotong ke ±4. Posisi setelah gangguan LF juga dipotong
++ke ±4. Anggota pengganti dari LS menerima kecepatan nol. Peluruhan dievaluasi
++pada awal putaran dari proporsi anggaran yang telah digunakan. Revisi ini
++memperjelas aturan tersebut tanpa mengubah gerak dasar optimizer.
+diff --git a/__init__.py b/__init__.py
+index bb87c5b..1f7df20 100644
+--- a/__init__.py
++++ b/__init__.py
+@@ -2,4 +2,4 @@ import os
+ 
+ os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 4))
+ 
+-__version__ = "0.2.0"
++__version__ = "0.3.0"
+diff --git a/bhoa.py b/bhoa.py
+index 8a72c81..7a6c3cc 100644
+--- a/bhoa.py
++++ b/bhoa.py
+@@ -5,7 +5,8 @@ Semua varian memakai anggaran fitness dan populasi awal yang sama per seed.
+ RNG dipisah per komponen supaya menyalakan satu operator tidak menggeser
+ bilangan acak operator lain.
+ 
+-Mode "matlab" mengikuti lampiran MATLAB MiarNaeimi dkk. (2021, hlm. 16).
++Mode "matlab" adalah alias adaptasi operasional penelitian yang dijelaskan
++pada proposal, dengan rujukan HOA MiarNaeimi dkk. (2021).
+ Mode "text" dipakai pada pilot.
+ """
+ from __future__ import annotations
+@@ -54,7 +55,7 @@ class BHOAParams:
+ 
+     # posisi dan kecepatan
+     x_init: float = 2.0               # inisialisasi X0 ~ U(-x_init, x_init)
+-    x_bound: float = 4.0              # clipping posisi ke [-x_bound, x_bound]
++    x_bound: float = 4.0              # batas posisi dan kecepatan tersimpan (bukan V mentah)
+     v_init: float = 0.5               # inisialisasi V0 ~ U(-v_init, v_init) utk roam iterasi-1
+ 
+     # Levy flight
+@@ -218,7 +219,7 @@ class BHOA:
+                          v_prev: np.ndarray, best_x: np.ndarray,
+                          mean_all: np.ndarray, mean_best: np.ndarray,
+                          mean_worst: np.ndarray, w: float) -> np.ndarray:
+-        """Kecepatan HOA versi lampiran MATLAB. Kelompok delta hanya grazing + roam."""
++        """Kecepatan adaptasi operasional utama. Kelompok delta memakai grazing + roam."""
+         p, D = self.p, self.dim
+         rho_g = self.rng_hoa.random(D)
+         G = (p.g0 * w) * (p.l_graz + rho_g * (p.u_graz - p.l_graz)) * (pbest_xm - xm)
+diff --git a/build_cicids_disjoint.py b/build_cicids_disjoint.py
+index 326a2c8..eb34bcb 100644
+--- a/build_cicids_disjoint.py
++++ b/build_cicids_disjoint.py
+@@ -1,20 +1,21 @@
+-"""Membuat data dev dan test CIC-IDS2017 dari 8 CSV harian MachineLearningCVE.
+-Semua vektor fitur yang muncul di berkas pilot dibuang, dan dev/test tidak
+-boleh saling beririsan.
++"""Bangun subsampel utama CIC-IDS2017 yang terpisah dari data pilot.
+ 
+-  py -3.10 -m ablation_bhoa.build_cicids_disjoint --raw-dir <folder MachineLearningCVE>
++Kelompok fitur utuh dipilih dari pool non-pilot, kemudian dibagi memakai
++StratifiedGroupKFold 10 lipatan. Lipatan 0–2 selalu menjadi test dan 3–9 dev.
++Nilai fitur hilang dipertahankan untuk imputasi yang dipelajari dari train.
+ """
+ from __future__ import annotations
+ 
+ import argparse
+-import glob
++import hashlib
++from importlib.metadata import version
+ import json
+-import os
+-from datetime import datetime
++from datetime import datetime, timezone
++from pathlib import Path
+ 
+ import numpy as np
+ import pandas as pd
+-from sklearn.model_selection import train_test_split
++from sklearn.model_selection import StratifiedGroupKFold
+ 
+ from .data import feature_hashes, sha256_file
+ 
+@@ -24,152 +25,226 @@ ID_DROP_COLS = (
+ )
+ 
+ 
+-def parse_args():
+-    ap = argparse.ArgumentParser(
+-        description="Bangun partisi dev & test CIC-IDS2017 yang saling lepas dari berkas pilot"
+-    )
++def parse_args(argv=None):
++    ap = argparse.ArgumentParser(description=__doc__)
+     ap.add_argument("--raw-dir", required=True,
+-                    help="Folder berisi 8 berkas CSV harian CIC-IDS2017 (MachineLearningCVE)")
+-    ap.add_argument("--pilot-csv", default="CICIDS2017_clean_5pct.csv",
+-                    help="Berkas CSV pilot yang seluruh vektor fiturnya wajib dikeluarkan")
+-    ap.add_argument("--out-dev", default="CICIDS2017_main_dev.csv",
+-                    help="Berkas keluaran partisi pengembangan eksperimen utama")
+-    ap.add_argument("--out-test", default="CICIDS2017_main_test.csv",
+-                    help="Berkas keluaran partisi uji independen eksperimen utama")
++                    help="Folder berisi tepat 8 CSV harian MachineLearningCVE")
++    ap.add_argument("--pilot-csv", default="CICIDS2017_clean_5pct.csv")
++    ap.add_argument("--out-dev", default="CICIDS2017_main_dev.csv")
++    ap.add_argument("--out-test", default="CICIDS2017_main_test.csv")
+     ap.add_argument("--dev-size", type=int, default=88227,
+-                    help="Target jumlah baris partisi pengembangan utama (selaras skala pilot)")
++                    help="Target dev; dev+test menentukan ukuran subsampel sebelum SGKF")
+     ap.add_argument("--test-size", type=int, default=37812,
+-                    help="Target jumlah baris partisi uji independen utama (selaras skala pilot)")
++                    help="Target test; proporsi target harus mendekati 30 persen")
+     ap.add_argument("--seed", type=int, default=202601,
+-                    help="Seed acak untuk penarikan partisi eksperimen utama")
+-    return ap.parse_args()
++                    help="Seed subsampling kelompok dan SGKF, ditetapkan sebelum eksperimen")
++    ap.add_argument("--overwrite", action="store_true",
++                    help="Izinkan penggantian keluaran partisi lama secara eksplisit")
++    return ap.parse_args(argv)
+ 
+ 
+ def _clean_frame(df: pd.DataFrame) -> pd.DataFrame:
++    """Samakan prediktor dan label biner sebelum deduplikasi dan hashing."""
++    df = df.copy()
+     df.columns = [c.strip() for c in df.columns]
+-    drop = [c for c in ID_DROP_COLS if c in df.columns]
+-    if drop:
+-        df = df.drop(columns=drop)
++    if df.columns.duplicated().any():
++        raise ValueError("Nama kolom CSV tidak unik setelah spasi dihapus.")
++    df = df.drop(columns=[c for c in ID_DROP_COLS if c in df.columns])
+     if "Label" not in df.columns:
+-        raise ValueError("Kolom 'Label' tidak ditemukan pada berkas CSV.")
++        raise ValueError("Kolom 'Label' tidak ditemukan pada CSV CIC.")
++    if df["Label"].isna().any() or df["Label"].astype(str).str.strip().eq("").any():
++        raise ValueError("Label kosong tidak dapat diperlakukan sebagai serangan.")
+     feats = [c for c in df.columns if c != "Label"]
+-    df[feats] = df[feats].apply(pd.to_numeric, errors="coerce")
+-    df = df.replace([np.inf, -np.inf], np.nan).dropna().reset_index(drop=True)
+-    df["Label"] = df["Label"].astype(str).str.strip()
+-    df = df.drop_duplicates().reset_index(drop=True)
+-    return df
++    if not feats:
++        raise ValueError("CSV CIC tidak memiliki kolom fitur.")
++    df[feats] = df[feats].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
++    # Semua kategori serangan dipetakan ke label biner sebelum deduplikasi,
++    # sama seperti loader. Fitur identik dengan dua label tetap satu kelompok.
++    df["Label"] = np.where(df["Label"].astype(str).str.strip().eq("BENIGN"), "BENIGN", "ATTACK")
++    return df.drop_duplicates().reset_index(drop=True)
+ 
+ 
+ def _sample_groups_stratified(df: pd.DataFrame, groups: np.ndarray,
+                               target_n: int, seed: int) -> pd.Index:
+-    """Subsampel terstratifikasi per kelompok hash, kira-kira sebanyak target_n baris."""
++    """Pilih kelompok utuh; kuota proporsional jumlah kelompok tiap stratum.
++
++    Stratum adalah kelompok normal, serangan, atau konflik label. Pembulatan
++    kuota memakai sisa terbesar; target baris didekati karena kelompok utuh.
++    """
++    if target_n <= 0:
++        raise ValueError("Target subsampel harus positif.")
+     if target_n >= len(df):
+         return df.index
+-    y_bin = (df["Label"] != "BENIGN").astype(np.int8).to_numpy()
+-    gdf = pd.DataFrame({"g": groups, "y": y_bin}).drop_duplicates(subset=["g"], keep="first")
+-    n_groups_target = min(len(gdf) - 1, max(2, int(round(target_n * (len(gdf) / len(df))))))
+-    chosen_g, _ = train_test_split(
+-        gdf["g"].to_numpy(),
+-        train_size=n_groups_target,
+-        stratify=gdf["y"].to_numpy(),
+-        random_state=seed,
+-    )
+-    chosen_set = set(chosen_g.tolist())
+-    mask = pd.Series(groups).isin(chosen_set).to_numpy()
+-    return df.index[mask]
+-
+-
+-def main():
+-    args = parse_args()
+-    csv_files = sorted(glob.glob(os.path.join(args.raw_dir, "*.csv")))
+-    if not csv_files:
+-        raise FileNotFoundError(f"Tidak ditemukan berkas .csv di: {args.raw_dir}")
+-
+-    print(f"Membaca {len(csv_files)} berkas CSV harian dari {args.raw_dir}...")
+-    parts = []
+-    for i, fp in enumerate(csv_files, 1):
+-        print(f"  [{i}/{len(csv_files)}] {os.path.basename(fp)}")
+-        parts.append(pd.read_csv(fp, low_memory=False, encoding="utf-8", encoding_errors="replace"))
+-    full = pd.concat(parts, ignore_index=True)
+-    n_raw = len(full)
+-    full = _clean_frame(full)
+-    feats = [c for c in full.columns if c != "Label"]
+-    print(f"Korpus bersih gabungan: {len(full):,} baris (dari {n_raw:,} baris mentah), {len(feats)} fitur.")
+-
+-    print(f"Membaca berkas pilot untuk eksklusi hash fitur: {args.pilot_csv}")
+-    pilot = _clean_frame(pd.read_csv(args.pilot_csv, low_memory=False))
+-    if [c for c in pilot.columns if c != "Label"] != feats:
+-        raise ValueError("Daftar kolom fitur pada pilot CSV tidak cocok dengan 8 berkas mentah!")
+-
+-    pilot_hashes = set(feature_hashes(pilot, feats).tolist())
+-    full_hashes = feature_hashes(full, feats)
+-    keep_mask = ~pd.Series(full_hashes).isin(pilot_hashes).to_numpy()
+-    pool = full.loc[keep_mask].reset_index(drop=True)
+-    pool_hashes = feature_hashes(pool, feats)
+-    print(f"Sisa korpus non-pilot (0 irisan hash dengan pilot): {len(pool):,} baris "
+-          f"(dibuang {len(full) - len(pool):,} baris beririsan pilot).")
+-
+-    total_need = args.dev_size + args.test_size
+-    if total_need > len(pool):
+-        raise ValueError(f"Permintaan dev+test ({total_need:,}) melebihi sisa pool ({len(pool):,}).")
+-
+-    # test diambil dulu, dev dari sisanya
+-    test_idx = _sample_groups_stratified(pool, pool_hashes, args.test_size, seed=args.seed)
+-    test_df = pool.loc[test_idx].reset_index(drop=True)
+-
+-    rem_pool = pool.drop(index=test_idx).reset_index(drop=True)
+-    rem_hashes = feature_hashes(rem_pool, feats)
+-
+-    dev_idx = _sample_groups_stratified(rem_pool, rem_hashes, args.dev_size, seed=args.seed + 1)
+-    dev_df = rem_pool.loc[dev_idx].reset_index(drop=True)
+-
+-    h_dev = set(feature_hashes(dev_df, feats).tolist())
+-    h_test = set(feature_hashes(test_df, feats).tolist())
+-    assert len(h_dev & pilot_hashes) == 0, "Irisan pilot vs main_dev != 0!"
+-    assert len(h_test & pilot_hashes) == 0, "Irisan pilot vs main_test != 0!"
+-    assert len(h_dev & h_test) == 0, "Irisan main_dev vs main_test != 0!"
+-
+-    dev_df.to_csv(args.out_dev, index=False)
+-    test_df.to_csv(args.out_test, index=False)
+-
+-    attack_dev = float((dev_df["Label"] != "BENIGN").mean())
+-    attack_test = float((test_df["Label"] != "BENIGN").mean())
++    y = (df["Label"] != "BENIGN").astype(np.int8).to_numpy()
++    gdf = pd.DataFrame({"g": groups, "y": y}).groupby("g", sort=True)["y"].agg(["min", "max"])
++    gdf["stratum"] = np.where(gdf["min"] != gdf["max"], "mixed",
++                               np.where(gdf["min"] == 0, "normal", "attack"))
++    target_groups = min(len(gdf), max(2, int(round(target_n * len(gdf) / len(df)))))
++    counts = gdf["stratum"].value_counts().sort_index()
++    ideal = target_groups * counts / len(gdf)
++    quotas = np.floor(ideal).astype(int)
++    remaining = target_groups - int(quotas.sum())
++    for stratum in (ideal - quotas).sort_values(ascending=False, kind="stable").index[:remaining]:
++        quotas.loc[stratum] += 1
++    rng = np.random.default_rng(seed)
++    chosen = []
++    for stratum, n in quotas.items():
++        candidates = gdf.index[gdf["stratum"] == stratum].to_numpy()
++        if n:
++            chosen.extend(rng.choice(candidates, size=int(n), replace=False).tolist())
++    return df.index[np.isin(groups, np.asarray(chosen, dtype=np.uint64))]
++
++
++def _sgkf_main_split(df: pd.DataFrame, features, seed: int):
++    y = (df["Label"] != "BENIGN").astype(np.int8).to_numpy()
++    groups = feature_hashes(df, features)
++    counts = pd.Series(y).value_counts()
++    if len(counts) != 2 or int(counts.min()) < 10 or len(np.unique(groups)) < 10:
++        raise ValueError("SGKF 10 lipatan memerlukan kedua kelas, sedikitnya 10 baris per kelas dan 10 kelompok.")
++    fold_id = np.full(len(df), -1, dtype=np.int8)
++    sgkf = StratifiedGroupKFold(n_splits=10, shuffle=True, random_state=seed)
++    for fold, (_, index) in enumerate(sgkf.split(np.arange(len(df)), y, groups)):
++        fold_id[index] = fold
++    test_mask = fold_id < 3
++    if (fold_id < 0).any():
++        raise RuntimeError("SGKF tidak menetapkan lipatan untuk seluruh baris.")
++    dev, test = df.loc[~test_mask].copy(), df.loc[test_mask].copy()
++    if dev["Label"].nunique() != 2 or test["Label"].nunique() != 2:
++        raise ValueError("Partisi SGKF tidak memuat kedua kelas; tinjau ukuran dan kelompok data.")
++    return dev.reset_index(drop=True), test.reset_index(drop=True), fold_id
++
++
++def _group_digest(hashes) -> str:
++    return hashlib.sha256(np.unique(hashes).astype("<u8").tobytes()).hexdigest()
++
++
++def _frame_summary(df, features):
++    y = (df["Label"] != "BENIGN").astype(int)
++    groups = feature_hashes(df, features)
++    conflict = pd.DataFrame({"g": groups, "y": y}).groupby("g")["y"].nunique()
++    return {
++        "rows": len(df), "groups": int(len(np.unique(groups))),
++        "class_counts": {str(int(k)): int(v) for k, v in y.value_counts().sort_index().items()},
++        "attack_ratio": float(y.mean()),
++        "conflicting_label_groups": int((conflict > 1).sum()),
++        "rows_with_missing_features": int(df[features].isna().any(axis=1).sum()),
++        "feature_group_set_sha256": _group_digest(groups),
++    }
++
++
++def build_partitions(raw_dir: str, pilot_csv: str, out_dev: str, out_test: str,
++                     dev_size: int = 88227, test_size: int = 37812,
++                     seed: int = 202601, overwrite: bool = False) -> dict:
++    if dev_size <= 0 or test_size <= 0:
++        raise ValueError("Target dev dan test harus positif.")
++    total_target = dev_size + test_size
++    if abs(test_size / total_target - 0.30) > 0.005:
++        raise ValueError("Protokol utama menetapkan target dev:test sekitar 70:30.")
++    csv_files = sorted(p for p in Path(raw_dir).iterdir() if p.is_file() and p.suffix.lower() == ".csv")
++    if len(csv_files) != 8:
++        raise ValueError(f"Diperlukan tepat 8 CSV mentah MachineLearningCVE; ditemukan {len(csv_files)}.")
++    manifest_path = Path(str(Path(out_test).with_suffix("")) + "_manifest.json")
++    assignment_path = Path(str(Path(out_test).with_suffix("")) + "_split_indices.csv")
++    output_paths = [Path(out_dev).resolve(), Path(out_test).resolve(),
++                    manifest_path.resolve(), assignment_path.resolve()]
++    input_paths = {p.resolve() for p in csv_files} | {Path(pilot_csv).resolve()}
++    if len(set(output_paths)) != 4 or any(p in input_paths for p in output_paths):
++        raise ValueError("Keluaran dev/test harus berbeda dan tidak boleh menimpa masukan.")
++    if not overwrite and any(p.exists() for p in output_paths):
++        raise FileExistsError("Keluaran partisi sudah ada; pilih nama lain atau gunakan --overwrite secara eksplisit.")
++
++    parts, raw_metadata, features = [], [], None
++    for fp in csv_files:
++        raw = pd.read_csv(fp, low_memory=False, float_precision="round_trip")
++        part = _clean_frame(raw)
++        f = [c for c in part.columns if c != "Label"]
++        if features is None:
++            features = f
++        if f != features:
++            raise ValueError(f"Kolom fitur {fp.name} berbeda dari berkas mentah lainnya.")
++        raw_metadata.append({"name": fp.name, "sha256": sha256_file(str(fp)), "rows": len(raw)})
++        parts.append(part)
++    full = pd.concat(parts, ignore_index=True).drop_duplicates().reset_index(drop=True)
++    pilot = _clean_frame(pd.read_csv(pilot_csv, low_memory=False, float_precision="round_trip"))
++    if [c for c in pilot.columns if c != "Label"] != features:
++        raise ValueError("Kolom fitur pilot berbeda dari delapan CSV mentah.")
++    pilot_hashes = feature_hashes(pilot, features)
++    full_hashes = feature_hashes(full, features)
++    pool = full.loc[~np.isin(full_hashes, pilot_hashes)].reset_index(drop=True)
++    if total_target > len(pool):
++        raise ValueError(f"Target {total_target} baris melebihi pool non-pilot {len(pool)}.")
++    pool_hashes = feature_hashes(pool, features)
++    selected_index = _sample_groups_stratified(pool, pool_hashes, total_target, seed)
++    selected = pool.loc[selected_index].reset_index(drop=True)
++    dev, test, fold_id = _sgkf_main_split(selected, features, seed)
++    h_dev, h_test = feature_hashes(dev, features), feature_hashes(test, features)
++    overlaps = {
++        "pilot_vs_main_dev": int(len(np.intersect1d(pilot_hashes, h_dev))),
++        "pilot_vs_main_test": int(len(np.intersect1d(pilot_hashes, h_test))),
++        "main_dev_vs_main_test": int(len(np.intersect1d(h_dev, h_test))),
++    }
++    if any(overlaps.values()):
++        raise RuntimeError(f"Partisi memiliki irisan fitur: {overlaps}")
++    for path, frame in ((out_dev, dev), (out_test, test)):
++        Path(path).parent.mkdir(parents=True, exist_ok=True)
++        frame.to_csv(path, index=False)
++    pd.DataFrame({
++        "pool_index": np.asarray(selected_index, dtype=np.int64),
++        "feature_group_hash": feature_hashes(selected, features),
++        "fold": fold_id, "partition": np.where(fold_id < 3, "test", "dev"),
++    }).to_csv(assignment_path, index=False)
+     manifest = {
+-        "created_at": datetime.now().isoformat(timespec="seconds"),
+-        "seed": args.seed,
+-        "raw_files": [os.path.basename(f) for f in csv_files],
+-        "pilot_csv": args.pilot_csv,
+-        "pilot_sha256": sha256_file(args.pilot_csv),
+-        "n_raw_total": n_raw,
+-        "n_clean_total": len(full),
+-        "n_non_pilot_pool": len(pool),
+-        "main_dev": {
+-            "path": args.out_dev,
+-            "sha256": sha256_file(args.out_dev),
+-            "rows": len(dev_df),
+-            "attack_ratio": attack_dev,
+-        },
+-        "main_test": {
+-            "path": args.out_test,
+-            "sha256": sha256_file(args.out_test),
+-            "rows": len(test_df),
+-            "attack_ratio": attack_test,
++        "schema_version": 2, "protocol": "cicids2017_sgkf10_nonpilot_v1",
++        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
++        "seed": seed, "raw_files": raw_metadata,
++        "versions": {name: version(name) for name in ("numpy", "pandas", "scipy", "scikit-learn")},
++        "pilot_csv": str(pilot_csv), "pilot_sha256": sha256_file(pilot_csv),
++        "n_raw_total": sum(r["rows"] for r in raw_metadata),
++        "n_clean_total": len(full), "n_non_pilot_pool": len(pool),
++        "n_rows_removed_due_to_pilot_overlap": len(full) - len(pool),
++        "n_unused_non_pilot_rows": len(pool) - len(selected),
++        "features": features,
++        "deduplication_definition": "features_and_binary_label_after_numeric_normalization",
++        "missing_values_policy": "inf_to_nan_preserved_for_train_median",
++        "rows_dropped_for_missing_features": 0,
++        "selection": {
++            "method": "stratified_whole_feature_groups",
++            "strata": ["normal", "attack", "mixed"],
++            "allocation": "proportional_group_count_largest_remainder",
++            "target_total_rows": total_target, "target_dev_rows": dev_size,
++            "target_test_rows": test_size, "seed": seed,
++            "actual": _frame_summary(selected, features),
++            "selected_pool_indices_sha256": hashlib.sha256(np.asarray(selected_index, dtype="<i8").tobytes()).hexdigest(),
+         },
+-        "verified_zero_hash_overlap": {
+-            "pilot_vs_main_dev": 0,
+-            "pilot_vs_main_test": 0,
+-            "main_dev_vs_main_test": 0,
++        "split": {
++            "method": "StratifiedGroupKFold", "n_splits": 10,
++            "shuffle": True, "seed": seed,
++            "test_folds": [0, 1, 2], "dev_folds": list(range(3, 10)),
++            "fold_sizes": {str(i): int((fold_id == i).sum()) for i in range(10)},
++            "actual_test_ratio": len(test) / len(selected),
++            "fold_assignment_sha256": hashlib.sha256(fold_id.tobytes()).hexdigest(),
+         },
+-        "destination_port_retained": "Destination Port" in feats,
++        "split_assignment": {"path": assignment_path.name,
++                             "sha256": sha256_file(str(assignment_path)), "rows": len(selected)},
++        "main_dev": {"path": str(out_dev), "sha256": sha256_file(out_dev), **_frame_summary(dev, features)},
++        "main_test": {"path": str(out_test), "sha256": sha256_file(out_test), **_frame_summary(test, features)},
++        "verified_zero_hash_overlap": overlaps,
++        "destination_port_retained": "Destination Port" in features,
+     }
+-    manifest_path = os.path.splitext(args.out_test)[0] + "_manifest.json"
+     with open(manifest_path, "w", encoding="utf-8") as fh:
+-        json.dump(manifest, fh, indent=2)
+-
+-    print("\nSELESAI & TERVERIFIKASI (0 irisan hash fitur):")
+-    print(f"  main_dev : {args.out_dev} ({len(dev_df):,} baris, {attack_dev*100:.2f}% serangan)")
+-    print(f"  main_test: {args.out_test} ({len(test_df):,} baris, {attack_test*100:.2f}% serangan)")
+-    print(f"  manifest : {manifest_path}")
++        json.dump(manifest, fh, indent=2, ensure_ascii=False)
++    return manifest
++
++
++def main(argv=None):
++    args = parse_args(argv)
++    manifest = build_partitions(args.raw_dir, args.pilot_csv, args.out_dev, args.out_test,
++                                args.dev_size, args.test_size, args.seed, args.overwrite)
++    print("Partisi utama SGKF selesai; tiga irisan hash fitur bernilai nol.")
++    for key in ("main_dev", "main_test"):
++        entry = manifest[key]
++        print(f"  {key}: {entry['path']} ({entry['rows']:,} baris; {entry['attack_ratio']:.2%} serangan)")
++    print(f"  manifest: {Path(args.out_test).with_suffix('')}_manifest.json")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/data.py b/data.py
+index df6b67d..574dfb0 100644
+--- a/data.py
++++ b/data.py
+@@ -10,6 +10,8 @@ CIC-IDS2017: pakai berkas uji terpisah, atau satu berkas yang dibagi 70:30.
+ from __future__ import annotations
+ 
+ import hashlib
++import json
++from pathlib import Path
+ from dataclasses import dataclass, field
+ from typing import Dict, List, Optional
+ 
+@@ -28,13 +30,87 @@ def sha256_file(path: str, chunk: int = 1 << 20) -> str:
+ 
+ 
+ def feature_hashes(df: pd.DataFrame, features: List[str]) -> np.ndarray:
+-    """Hash per baris, untuk cek duplikat antar-partisi."""
++    """Hash fitur tanpa label, dengan representasi numerik yang konsisten."""
+     # samakan tipe numerik, karena 80 (int) dan 80.0 (float) menghasilkan hash berbeda
+-    x = df[features]
++    x = df[features].copy()
+     x = x.astype({c: "float64" for c in x.select_dtypes(include="number").columns})
++    for col in x.select_dtypes(include="number").columns:
++        # -0.0 == 0.0; samakan pula inf dan representasi NaN sebelum hashing.
++        x[col] = x[col].replace([np.inf, -np.inf], np.nan)
++        x.loc[x[col] == 0, col] = 0.0
++        x.loc[x[col].isna(), col] = np.nan
+     return pd.util.hash_pandas_object(x, index=False).to_numpy()
+ 
+ 
++def feature_overlap_audit(dev: pd.DataFrame, test: pd.DataFrame,
++                          features: List[str]) -> Dict:
++    """Audit irisan berdasarkan fitur; tidak menghapus baris dari kedua partisi."""
++    h_dev, h_test = feature_hashes(dev, features), feature_hashes(test, features)
++    overlap = np.intersect1d(h_dev, h_test)
++    in_dev, in_test = np.isin(h_dev, overlap), np.isin(h_test, overlap)
++    labels = pd.concat([
++        pd.DataFrame({"group": h_dev[in_dev], "y": dev.loc[in_dev, "y"].to_numpy()}),
++        pd.DataFrame({"group": h_test[in_test], "y": test.loc[in_test, "y"].to_numpy()}),
++    ], ignore_index=True)
++    conflicts = int((labels.groupby("group")["y"].nunique() > 1).sum())
++    return {
++        "definition": "feature_vectors_without_label_after_numeric_normalization",
++        "feature_columns": list(features),
++        "n_overlap_groups": int(len(overlap)),
++        "n_overlap_rows_dev": int(in_dev.sum()),
++        "n_overlap_rows_test": int(in_test.sum()),
++        "n_conflicting_label_overlap_groups": conflicts,
++        "policy": "report_only_keep_full_test_and_internal_test_dedup",
++    }
++
++
++def validate_cicids_manifest(manifest_path: str, dev_csv: str, test_csv: str) -> Dict:
++    """Validasi identitas dan protokol partisi; loader memeriksa isi dan irisan.
++
++    Checksum delapan masukan mentah dicatat sebagai provenans. Fungsi ini tidak
++    mengklaim telah membaca ulang berkas mentah yang tidak disediakan.
++    """
++    with open(manifest_path, encoding="utf-8") as fh:
++        manifest = json.load(fh)
++    if manifest.get("schema_version") != 2 or manifest.get("protocol") != "cicids2017_sgkf10_nonpilot_v1":
++        raise ValueError("Manifest CIC harus berasal dari builder protokol SGKF utama versi 2.")
++    split = manifest.get("split", {})
++    if (split.get("method") != "StratifiedGroupKFold" or split.get("n_splits") != 10
++            or split.get("test_folds") != [0, 1, 2] or split.get("dev_folds") != list(range(3, 10))
++            or split.get("shuffle") is not True):
++        raise ValueError("Manifest CIC tidak menetapkan SGKF 10 lipatan dengan test 0–2.")
++    if manifest.get("missing_values_policy") != "inf_to_nan_preserved_for_train_median":
++        raise ValueError("Kebijakan nilai hilang manifest CIC tidak sesuai protokol.")
++    raw_files = manifest.get("raw_files", [])
++    if len(raw_files) != 8 or len({r.get("name") for r in raw_files}) != 8:
++        raise ValueError("Manifest CIC harus mencatat delapan CSV mentah yang berbeda.")
++    def valid_sha(value):
++        return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
++    for raw in raw_files:
++        if not valid_sha(raw.get("sha256")) or not isinstance(raw.get("rows"), int) or raw["rows"] <= 0:
++            raise ValueError("Identitas atau jumlah baris CSV mentah pada manifest tidak sah.")
++    if not valid_sha(manifest.get("pilot_sha256")):
++        raise ValueError("Checksum pilot tidak tersedia pada manifest CIC.")
++    overlaps = manifest.get("verified_zero_hash_overlap", {})
++    keys = ("pilot_vs_main_dev", "pilot_vs_main_test", "main_dev_vs_main_test")
++    if any(overlaps.get(key) != 0 for key in keys):
++        raise ValueError("Manifest tidak mencatat tiga pemeriksaan irisan nol.")
++    for name, path in (("main_dev", dev_csv), ("main_test", test_csv)):
++        entry = manifest.get(name, {})
++        if entry.get("sha256") != sha256_file(path):
++            raise ValueError(f"Checksum {name} tidak cocok dengan manifest CIC.")
++        if not isinstance(entry.get("rows"), int) or entry["rows"] <= 0:
++            raise ValueError(f"Jumlah baris {name} tidak sah pada manifest CIC.")
++    assignment = manifest.get("split_assignment", {})
++    assignment_name = assignment.get("path")
++    if not isinstance(assignment_name, str) or Path(assignment_name).name != assignment_name:
++        raise ValueError("Manifest harus menautkan berkas indeks partisi dalam folder yang sama.")
++    assignment_path = Path(manifest_path).resolve().parent / assignment_name
++    if not assignment_path.is_file() or assignment.get("sha256") != sha256_file(str(assignment_path)):
++        raise ValueError("Checksum berkas indeks partisi tidak cocok atau berkas tidak tersedia.")
++    return manifest
++
++
+ def _stratified_group_split(df: pd.DataFrame, features: List[str], test_size: float,
+                             seed: int):
+     """Split train/test; baris dengan fitur identik tidak boleh terpisah."""
+@@ -75,8 +151,8 @@ class DatasetBundle:
+ 
+ 
+ def load_unsw(train_csv: str, test_csv: str, dedup_dev: bool = True) -> DatasetBundle:
+-    tr = pd.read_csv(train_csv)
+-    te = pd.read_csv(test_csv)
++    tr = pd.read_csv(train_csv, float_precision="round_trip")
++    te = pd.read_csv(test_csv, float_precision="round_trip")
+     info = {"files": {train_csv: sha256_file(train_csv), test_csv: sha256_file(test_csv)},
+             "raw_rows_dev": len(tr), "raw_rows_test": len(te)}
+     drop = [c for c in ("id", "attack_cat") if c in tr.columns]
+@@ -103,13 +179,20 @@ def load_unsw(train_csv: str, test_csv: str, dedup_dev: bool = True) -> DatasetB
+     te = te.reset_index(drop=True)
+     te_dedup = te.drop_duplicates().reset_index(drop=True)
+     info["rows_test_dedup"] = len(te_dedup)
++    info["duplicate_definition"] = "all_remaining_features_and_binary_label_after_numeric_normalization"
++    info["feature_overlap_dev_test"] = feature_overlap_audit(tr, te, num + cat)
++    info["feature_overlap_dev_test_dedup"] = feature_overlap_audit(tr, te_dedup, num + cat)
+ 
+     return DatasetBundle("UNSW-NB15", tr, te, num, cat, info, test_dedup=te_dedup)
+ 
+ 
+ def _clean_cicids_df(csv_path: str, label_col: str = "Label", benign: str = "BENIGN"):
+-    df = pd.read_csv(csv_path, low_memory=False)
++    df = pd.read_csv(csv_path, low_memory=False, float_precision="round_trip")
+     df.columns = [c.strip() for c in df.columns]
++    if df.columns.duplicated().any():
++        raise ValueError("Nama kolom CIC tidak unik setelah spasi dihapus.")
++    if label_col not in df.columns or df[label_col].isna().any() or df[label_col].astype(str).str.strip().eq("").any():
++        raise ValueError("Kolom label CIC harus tersedia dan tidak boleh kosong.")
+     raw_rows = len(df)
+     id_cols = [c for c in ("Flow ID", "Source IP", "Source Port", "Destination IP",
+                            "Timestamp", "External IP", "Fwd Header Length.1") if c in df.columns]
+@@ -135,11 +218,16 @@ def _clean_cicids_df(csv_path: str, label_col: str = "Label", benign: str = "BEN
+ 
+ def load_cicids(csv_path: str, test_size: float = 0.30, split_seed: int = 2026,
+                 label_col: str = "Label", benign: str = "BENIGN",
+-                test_csv: Optional[str] = None) -> DatasetBundle:
++                test_csv: Optional[str] = None,
++                manifest_path: Optional[str] = None) -> DatasetBundle:
+     """Jika test_csv diisi, csv_path menjadi data pengembangan dan keduanya
+     wajib tidak beririsan. Jika tidak, csv_path dibagi 70:30.
+     """
++    if manifest_path is not None and test_csv is None:
++        raise ValueError("Manifest CIC utama memerlukan berkas dev dan test terpisah.")
+     if test_csv is not None:
++        manifest = (validate_cicids_manifest(manifest_path, csv_path, test_csv)
++                    if manifest_path is not None else None)
+         dev, feats, meta_dev = _clean_cicids_df(csv_path, label_col=label_col, benign=benign)
+         test, feats_te, meta_te = _clean_cicids_df(test_csv, label_col=label_col, benign=benign)
+         if feats != feats_te:
+@@ -162,6 +250,18 @@ def load_cicids(csv_path: str, test_size: float = 0.30, split_seed: int = 2026,
+             "feature_hash_overlap_dev_test": overlap,
+             "destination_port_retained": meta_dev["destination_port_retained"],
+         }
++        if manifest is not None:
++            for name, frame, hashes in (("main_dev", dev, h_dev), ("main_test", test, h_te)):
++                entry = manifest[name]
++                actual_classes = {str(int(k)): int(v) for k, v in frame["y"].value_counts().sort_index().items()}
++                group_digest = hashlib.sha256(np.sort(np.asarray(list(hashes), dtype="<u8")).tobytes()).hexdigest()
++                if (entry["rows"] != len(frame) or entry.get("groups") != len(hashes)
++                        or entry.get("class_counts") != actual_classes
++                        or entry.get("feature_group_set_sha256") != group_digest):
++                    raise ValueError(f"Jumlah baris/kelompok/kelas {name} berbeda dari manifest CIC.")
++            info["partition_manifest"] = manifest
++            info["partition_manifest_path"] = manifest_path
++            info["partition_manifest_sha256"] = sha256_file(manifest_path)
+         return DatasetBundle("CIC-IDS2017", dev, test, feats, [], info)
+ 
+     data, feats, meta = _clean_cicids_df(csv_path, label_col=label_col, benign=benign)
+diff --git a/evaluation.py b/evaluation.py
+index ea627ba..fdd9d3c 100644
+--- a/evaluation.py
++++ b/evaluation.py
+@@ -52,17 +52,19 @@ def classification_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str,
+ 
+ 
+ class FinalEvaluator:
+-    """Latih ulang KNN dengan mask terpilih, lalu uji."""
++    """Latih ulang dan ukur fit/predict untuk setiap pemanggilan evaluasi.
++
++    Mask yang berulang tetap dievaluasi ulang agar waktu final merepresentasikan
++    percobaan tersebut. Cache fitness selama pencarian merupakan mekanisme lain.
++    """
+ 
+     def __init__(self, fd: FinalData, k: int = 5, n_jobs: int = -1):
+         self.fd, self.k, self.n_jobs = fd, k, n_jobs
+-        self._cache: Dict[bytes, Dict[str, float]] = {}
+ 
+     def evaluate(self, mask: np.ndarray) -> Dict[str, float]:
+-        key = np.packbits(mask.astype(np.uint8)).tobytes()
+-        if key in self._cache:
+-            return dict(self._cache[key])
+         cols = self.fd.prep.columns_for(mask)
++        if cols.size == 0:
++            raise ValueError("Evaluasi akhir memerlukan sedikitnya satu fitur.")
+         clf = make_knn(self.k, self.n_jobs)
+         t0 = time.perf_counter()
+         clf.fit(self.fd.X_tr[:, cols], self.fd.y_tr)
+@@ -72,5 +74,4 @@ class FinalEvaluator:
+         out = classification_metrics(self.fd.y_te, y_pred)
+         out["final_fit_s"] = t1 - t0
+         out["final_predict_s"] = t2 - t1
+-        self._cache[key] = out
+         return dict(out)
+diff --git a/requirements.txt b/requirements.txt
+new file mode 100644
+index 0000000..1a27f1f
+--- /dev/null
++++ b/requirements.txt
+@@ -0,0 +1,8 @@
++# Lingkungan verifikasi revisi: Python 3.12.16 (bukan lingkungan pilot historis).
++numpy==2.3.5
++pandas==2.2.3
++scipy==1.17.0
++scikit-learn==1.8.0
++matplotlib==3.10.8
++threadpoolctl==3.6.0
++joblib==1.5.3
+diff --git a/run_pilot.py b/run_pilot.py
+index 6ca316f..2290519 100644
+--- a/run_pilot.py
++++ b/run_pilot.py
+@@ -1,8 +1,9 @@
+ """Menjalankan eksperimen ablasi LF x LS.
+ 
+-  py -3.10 -m ablation_bhoa.run_pilot --dataset both --quick
+-  py -3.10 -m ablation_bhoa.run_pilot --dataset both --seeds 30 ^
++  python -m ablation_bhoa.run_pilot --profile quick --dataset both
++  python -m ablation_bhoa.run_pilot --profile main --dataset both ^
+       --cicids CICIDS2017_main_dev.csv --cicids-test CICIDS2017_main_test.csv ^
++      --cicids-manifest CICIDS2017_main_test_manifest.json ^
+       --out results/main_ablation
+ 
+ Hasil per dataset disimpan di <out>/<dataset>/.
+@@ -10,9 +11,13 @@ Hasil per dataset disimpan di <out>/<dataset>/.
+ from __future__ import annotations
+ 
+ import argparse
++import hashlib
++import importlib.metadata
+ import json
+ import os
+ import platform
++from pathlib import Path
++import subprocess
+ import sys
+ import time
+ from datetime import datetime
+@@ -30,59 +35,157 @@ from .stats_analysis import ablation_contrasts, summarize_variants
+ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ 
+ 
+-def parse_args():
++PROFILES = {
++    "main": dict(seeds=30, budget=1500, final_train_size=20000,
++                 hoa_mode="matlab", lf_scale=0.05, n_boot=10000, no_dedup_unsw=False),
++    "pilot": dict(seeds=5, budget=600, final_train_size=5000,
++                  hoa_mode="text", lf_scale=1.0, n_boot=10000, no_dedup_unsw=True),
++    "quick": dict(seeds=2, budget=300, final_train_size=5000,
++                  hoa_mode="matlab", lf_scale=0.05, n_boot=2000, no_dedup_unsw=False),
++}
++COMMON_DEFAULTS = dict(pop=20, search_size=2000, val_ratio=0.30, alpha=0.99,
++                       k=5, threads=4, decay="exponential", ls_trials=1,
++                       x_bound=4.0, v_init=0.5, g0=1.5)
++
++
++def parse_args(argv=None):
+     ap = argparse.ArgumentParser(description="Studi ablasi Lévy Flight pada BHOA (NIDS)")
++    ap.add_argument("--profile", choices=["main", "pilot", "quick", "custom"],
++                    help="main: protokol utama; pilot: parameter historis; quick: uji cepat")
+     ap.add_argument("--dataset", choices=["unsw", "cicids", "both"], default="both")
+-    ap.add_argument("--seeds", type=int, default=5, help="jumlah blok seed (pilot=5, utama=30)")
++    ap.add_argument("--seeds", type=int, help="jumlah blok seed (pilot=5, utama=30)")
+     ap.add_argument("--seed-base", type=int, default=1000)
+-    ap.add_argument("--budget", type=int, default=1500, help="permintaan fitness per run (terkunci=1500)")
++    ap.add_argument("--budget", type=int, help="permintaan fitness per run (utama=1500)")
+     ap.add_argument("--pop", type=int, default=20)
+     ap.add_argument("--search-size", type=int, default=2000, help="ukuran subsampel pencarian (terkunci=2000)")
+     ap.add_argument("--val-ratio", type=float, default=0.30)
+-    ap.add_argument("--final-train-size", type=int, default=20000,
++    ap.add_argument("--final-train-size", type=int,
+                     help="ukuran data latih akhir (terkunci=20000; 0 = seluruh data pengembangan)")
+     ap.add_argument("--alpha", type=float, default=0.99)
+     ap.add_argument("--k", type=int, default=5)
+     ap.add_argument("--threads", type=int, default=4, help="batas thread BLAS/OpenMP (sama utk semua varian)")
+     ap.add_argument("--no-cache", action="store_true")
+-    ap.add_argument("--hoa-mode", choices=["matlab", "text"], default="matlab",
+-                    help="formulasi HOA: 'matlab' (terkunci Lampiran MATLAB) atau 'text' (pilot legacy)")
++    ap.add_argument("--hoa-mode", choices=["matlab", "text"],
++                    help="'matlab': alias adaptasi operasional utama; 'text': formulasi pilot")
+     ap.add_argument("--decay", choices=["exponential", "linear"], default="exponential")
+-    ap.add_argument("--lf-scale", type=float, default=0.05, help="skala langkah LF (terkunci=0.05)")
++    ap.add_argument("--lf-scale", type=float, help="skala langkah LF (utama=0.05)")
+     ap.add_argument("--ls-trials", type=int, default=1)
+     ap.add_argument("--x-bound", type=float, default=4.0, help="batas posisi kontinu [-x, x]")
+     ap.add_argument("--v-init", type=float, default=0.5, help="batas kecepatan awal U(-v, v) utk mode matlab")
+     ap.add_argument("--g0", type=float, default=1.5, help="koefisien grazing awal")
+-    ap.add_argument("--no-dedup-unsw", action="store_true",
++    ap.add_argument("--no-dedup-unsw", action="store_true", default=None,
+                     help="nonaktifkan deduplikasi data pengembangan UNSW-NB15 (hanya utk reproduksi pilot)")
+-    ap.add_argument("--n-boot", type=int, default=10000)
++    ap.add_argument("--n-boot", type=int)
++    ap.add_argument("--analysis-seed", type=int, default=2026)
++    ap.add_argument("--permutation-seed", type=int, default=54321)
++    ap.add_argument("--n-perm", type=int, default=100000)
++    ap.add_argument("--primary-test", choices=["wilcoxon", "sign"], default="wilcoxon")
++    ap.add_argument("--primary-test-reason", default=None,
++                    help="alasan metode efek sederhana; wajib untuk uji tanda dan ditetapkan sebelum membaca nilai-p")
+     ap.add_argument("--quick", action="store_true",
+                     help="smoke test: 2 seed, anggaran 300, subsampel 2.000, latih akhir 5.000")
+     ap.add_argument("--unsw-train", default=os.path.join(ROOT, "UNSW_NB15_training-set.csv"))
+     ap.add_argument("--unsw-test", default=os.path.join(ROOT, "UNSW_NB15_testing-set.csv"))
+-    ap.add_argument("--cicids", default=os.path.join(ROOT, "CICIDS2017_clean_5pct.csv"),
++    ap.add_argument("--cicids", default=None,
+                     help="berkas CIC-IDS2017 tunggal (pilot) atau dev_csv (bila --cicids-test diisi)")
+     ap.add_argument("--cicids-test", default=None,
+                     help="opsional: berkas uji CIC-IDS2017 saling lepas (disjoint) utk eksperimen utama")
+-    ap.add_argument("--out", default=os.path.join(ROOT, "results", "main_ablation"))
+-    a = ap.parse_args()
++    ap.add_argument("--cicids-manifest", default=None,
++                    help="manifest builder yang cocok dengan dev/test; wajib pada profil main CIC")
++    ap.add_argument("--out", default=None, help="direktori baru untuk hasil; keluaran lama tidak ditimpa")
++    a = ap.parse_args(argv)
+     if a.quick:
+-        a.seeds, a.budget, a.search_size, a.final_train_size = 2, 300, 2000, 5000
+-        a.n_boot = 2000
++        if a.profile not in (None, "quick"):
++            ap.error("--quick tidak dapat digabungkan dengan profil lain")
++        a.profile = "quick"
++    if a.profile is None:
++        ap.error("pilih --profile main, pilot, quick, atau custom secara eksplisit")
++    defaults = PROFILES.get(a.profile, PROFILES["main"])
++    for key, value in defaults.items():
++        if getattr(a, key) is None:
++            setattr(a, key, value)
++    locked = {**COMMON_DEFAULTS, **defaults}
++    if a.profile != "custom":
++        wrong = [key for key, value in locked.items() if getattr(a, key) != value]
++        if a.no_cache:
++            wrong.append("no_cache")
++        if wrong:
++            ap.error(f"parameter tidak sesuai profil {a.profile}: {', '.join(wrong)}; gunakan --profile custom untuk percobaan lain")
++    if a.profile == "main":
++        if (a.analysis_seed, a.permutation_seed, a.n_perm) != (2026, 54321, 100000):
++            ap.error("profil main memakai seed bootstrap 2026, seed permutasi 54321, dan 100000 pengacakan")
++        if a.dataset in ("cicids", "both") and not all((a.cicids, a.cicids_test, a.cicids_manifest)):
++            ap.error("profil main CIC memerlukan --cicids, --cicids-test, dan --cicids-manifest dari builder")
++    if a.profile == "pilot" and (a.cicids_test or a.cicids_manifest):
++        ap.error("profil pilot memakai CSV pilot tunggal, bukan partisi utama")
++    if a.primary_test == "sign" and not (a.primary_test_reason or "").strip():
++        ap.error("--primary-test sign memerlukan --primary-test-reason")
++    if not (a.primary_test_reason or "").strip():
++        a.primary_test_reason = "Wilcoxon sesuai rencana; kelayakan asumsi simetri ditinjau sebelum penafsiran."
++    for key in ("seeds", "budget", "pop", "search_size", "k", "threads", "n_boot", "n_perm"):
++        if getattr(a, key) <= 0:
++            ap.error(f"{key} harus positif")
++    if a.budget < a.pop or a.pop < 4:
++        ap.error("budget harus sekurangnya pop dan pop sekurangnya 4")
++    if not 0 < a.val_ratio < 1 or not 0 <= a.alpha <= 1:
++        ap.error("val-ratio harus di (0,1) dan alpha di [0,1]")
++    if a.seed_base < 0 or a.analysis_seed < 0 or a.permutation_seed < 0:
++        ap.error("seed tidak boleh negatif")
++    if a.final_train_size < 0 or a.ls_trials < 0:
++        ap.error("final-train-size dan ls-trials tidak boleh negatif")
++    if not all(np.isfinite(getattr(a, key)) for key in ("lf_scale", "x_bound", "v_init", "g0")):
++        ap.error("parameter kontinu harus finite")
++    if a.x_bound <= 0 or min(a.lf_scale, a.v_init, a.g0) < 0:
++        ap.error("x-bound harus positif; lf-scale, v-init, dan g0 tidak boleh negatif")
++    a.cicids = a.cicids or os.path.join(ROOT, "CICIDS2017_clean_5pct.csv")
++    a.out = a.out or os.path.join(ROOT, "results", a.profile)
+     return a
+ 
+ 
+ def environment_info(threads: int) -> dict:
+     import scipy, sklearn
+     return {
+-        "timestamp": datetime.now().isoformat(timespec="seconds"),
++        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+         "python": sys.version.split()[0], "platform": platform.platform(),
+         "processor": platform.processor(), "cpu_count": os.cpu_count(), "threads": threads,
+         "numpy": np.__version__, "pandas": pd.__version__, "scipy": scipy.__version__,
+         "sklearn": sklearn.__version__, "ablation_bhoa": __version__,
++        "dependencies": {pkg: importlib.metadata.version(pkg) for pkg in
++                         ("numpy", "pandas", "scipy", "scikit-learn", "matplotlib", "threadpoolctl", "joblib")},
+     }
+ 
+ 
++def code_identity() -> dict:
++    """Identitas sumber tetap tersedia jika kode dijalankan tanpa direktori Git."""
++    root = Path(__file__).resolve().parent
++    identity = {"git_commit": None, "git_dirty": None, "source_sha256": {}}
++    for path in sorted(root.iterdir()):
++        if path.is_file() and (path.suffix in (".py", ".md") or path.name == "requirements.txt"):
++            identity["source_sha256"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
++    try:
++        identity["git_commit"] = subprocess.check_output(
++            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
++        identity["git_dirty"] = bool(subprocess.check_output(
++            ["git", "-C", str(root), "status", "--porcelain"], text=True, stderr=subprocess.DEVNULL).strip())
++    except (OSError, subprocess.CalledProcessError):
++        pass
++    return identity
++
++
++def write_json_atomic(path, content):
++    path = Path(path)
++    temporary = path.with_suffix(path.suffix + ".tmp")
++    temporary.write_text(json.dumps(content, indent=2, default=str, allow_nan=False), encoding="utf-8")
++    temporary.replace(path)
++
++
++def write_csv_atomic(frame, path):
++    path = Path(path)
++    temporary = path.with_suffix(path.suffix + ".tmp")
++    frame.to_csv(temporary, index=False)
++    temporary.replace(path)
++
++
+ def balanced_order(seed_index: int) -> list:
+     """Rotasi urutan varian antar seed (Latin square)."""
+     base = ["V0", "V1", "V2", "V3"]
+@@ -90,30 +193,48 @@ def balanced_order(seed_index: int) -> list:
+     return base[s:] + base[:s]
+ 
+ 
+-def _save_stats(runs: pd.DataFrame, n_boot: int, out_dir: str, suffix: str = ""):
++def _save_stats(runs: pd.DataFrame, args, out_dir: str, suffix: str = ""):
+     metrics = ["fitness", "macro_f1", "n_selected", "reduction", "recall_attack", "fpr",
+                "balanced_accuracy", "accuracy", "search_wall_s"]
+-    summarize_variants(runs, metrics).to_csv(os.path.join(out_dir, f"summary_variants{suffix}.csv"))
+     contrasts = []
+     for metric, hib in (("fitness", False), ("macro_f1", True), ("n_selected", False),
+                         ("search_wall_s", False)):
+-        c = ablation_contrasts(runs, metric, higher_is_better=hib, n_boot=n_boot)
++        c = ablation_contrasts(
++            runs, metric, higher_is_better=hib, n_boot=args.n_boot, seed=args.analysis_seed,
++            expected_seeds=list(range(args.seed_base, args.seed_base + args.seeds)),
++            primary_test=args.primary_test, primary_test_reason=args.primary_test_reason,
++            n_perm=args.n_perm, permutation_seed=args.permutation_seed)
+         c["role"] = "primer (konfirmatori)" if metric == "fitness" else "pendukung (eksploratif)"
+         contrasts.append(c)
+     contrasts_df = pd.concat(contrasts, ignore_index=True)
++    if not np.isfinite(runs[metrics].to_numpy(dtype=float)).all():
++        raise ValueError("metrik ringkasan harus finite")
++    summarize_variants(runs, metrics).to_csv(os.path.join(out_dir, f"summary_variants{suffix}.csv"))
+     contrasts_df.to_csv(os.path.join(out_dir, f"contrasts{suffix}.csv"), index=False)
+     return contrasts_df
+ 
+ 
+ def run_dataset(name: str, bundle, args, out_dir: str):
++    if os.path.isdir(out_dir) and any(Path(out_dir).iterdir()):
++        raise FileExistsError(f"Direktori hasil sudah berisi berkas: {out_dir}; pilih --out baru")
+     os.makedirs(out_dir, exist_ok=True)
+     bundle = drop_constant_features(bundle)
+     d = len(bundle.features)
++    if d == 0:
++        raise ValueError("Tidak ada fitur kandidat setelah pembersihan.")
++    if args.profile == "main" and len(bundle.dev) < max(args.search_size, args.final_train_size):
++        raise ValueError("Data pengembangan terlalu kecil untuk pencarian 2.000 dan latih akhir 20.000 pada profil main")
+     print(f"\n{'=' * 72}\n DATASET {bundle.name}: dev={len(bundle.dev):,} | test={len(bundle.test):,} "
+           f"| fitur kandidat d={d}\n{'=' * 72}")
+ 
+     sd = make_search_data(bundle, args.search_size, args.val_ratio, seed=args.seed_base)
+     fd = make_final_data(bundle, args.final_train_size or None, seed=args.seed_base)
++    if min(len(sd.y_tr), len(fd.y_tr)) < args.k:
++        raise ValueError("Data latih harus memuat sekurangnya k tetangga")
++    for label, values in (("search-train", sd.y_tr), ("search-val", sd.y_val),
++                          ("final-train", fd.y_tr), ("test", fd.y_te)):
++        if set(np.unique(values)) != {0, 1}:
++            raise ValueError(f"{label} harus memuat kelas normal dan serangan")
+     print(f" search-train={sd.X_tr.shape} search-val={sd.X_val.shape} | "
+           f"final-train={fd.X_tr.shape} test={fd.X_te.shape}")
+     print(f" proporsi serangan: search-train={sd.y_tr.mean():.3f} test={fd.y_te.mean():.3f}")
+@@ -141,6 +262,25 @@ def run_dataset(name: str, bundle, args, out_dir: str):
+         i_delta=0.0 if args.hoa_mode == "matlab" else 0.3,
+     )
+ 
++    seeds = list(range(args.seed_base, args.seed_base + args.seeds))
++    cfg = {"status": "running", "completed_runs": 0, "expected_runs": 4 * len(seeds),
++           "args": vars(args), "params": params.to_dict(), "dataset_info": bundle.info,
++           "candidate_features": bundle.features, "seeds": seeds,
++           "n_columns_search": sd.prep.n_columns, "n_columns_final": fd.prep.n_columns,
++           "actual_sizes": {"search_train": len(sd.y_tr), "search_validation": len(sd.y_val),
++                            "final_train": len(fd.y_tr), "test": len(fd.y_te)},
++           "final_evaluation": "fresh_fit_predict_per_run", "code": code_identity(),
++           "analysis": {"bootstrap_replicates": args.n_boot, "bootstrap_seed": args.analysis_seed,
++                        "bootstrap_rng_reset_per_contrast": True,
++                        "simple_effect_test": args.primary_test, "selection_reason": args.primary_test_reason,
++                        "interaction_test": "sign_flip", "permutations": args.n_perm,
++                        "permutation_seed": args.permutation_seed, "holm_family_per_dataset": 3},
++           "env": environment_info(args.threads)}
++    config_path = os.path.join(out_dir, "run_config.json")
++    write_json_atomic(config_path, cfg)
++    checkpoint_dir = Path(out_dir) / "checkpoints"
++    checkpoint_dir.mkdir()
++
+     # baseline semua fitur
+     full = np.ones(d, dtype=np.uint8)
+     base = final_eval.evaluate(full)
+@@ -158,7 +298,6 @@ def run_dataset(name: str, bundle, args, out_dir: str):
+ 
+     rows, rows_dedup, conv, diags, freq = [], [], [], [], []
+     init_x_check, init_v_check = {}, {}
+-    seeds = [args.seed_base + i for i in range(args.seeds)]
+     for si, seed in enumerate(seeds):
+         for v in balanced_order(si):
+             res = run_variant(v, d, fitness_fn, args.budget, params, seed,
+@@ -167,6 +306,10 @@ def run_dataset(name: str, bundle, args, out_dir: str):
+             init_v_check.setdefault(seed, res["initial_velocity"])
+             assert np.array_equal(init_x_check[seed], res["initial_population"]), "populasi awal berbeda!"
+             assert np.array_equal(init_v_check[seed], res["initial_velocity"]), "kecepatan awal berbeda!"
++            if res["requests"] != args.budget or res["evals"] + res["cache_hits"] != args.budget:
++                raise RuntimeError(f"Anggaran tidak konsisten pada {seed}/{v}")
++            if len(res["trace"]) != args.budget or not np.isfinite(res["best_fitness"]):
++                raise RuntimeError(f"Jejak atau fitness tidak sah pada {seed}/{v}")
+ 
+             ev = final_eval.evaluate(res["best_mask"])
+             common_row = {
+@@ -190,6 +333,13 @@ def run_dataset(name: str, bundle, args, out_dir: str):
+             dg = pd.DataFrame(res["diag"]); dg["variant"], dg["seed"] = v, seed
+             diags.append(dg)
+             freq.append(res["best_mask"])
++            write_csv_atomic(pd.DataFrame(rows), os.path.join(out_dir, "runs.partial.csv"))
++            if rows_dedup:
++                write_csv_atomic(pd.DataFrame(rows_dedup), os.path.join(out_dir, "runs_test_dedup.partial.csv"))
++            write_csv_atomic(conv[-1], checkpoint_dir / f"seed_{seed}_{v}_convergence.csv")
++            write_csv_atomic(dg, checkpoint_dir / f"seed_{seed}_{v}_diagnostics.csv")
++            cfg["completed_runs"] = len(rows)
++            write_json_atomic(config_path, cfg)
+             last_fb = res["diag"][-1]["frac_at_bound"] if res["diag"] else float("nan")
+             print(f"  seed={seed} {v:<2} ({VARIANT_NAMES[v]:<15}) fit={res['best_fitness']:.5f} "
+                   f"|b|={res['n_selected']:>2}/{d} macroF1={ev['macro_f1']:.4f} "
+@@ -208,21 +358,18 @@ def run_dataset(name: str, bundle, args, out_dir: str):
+     fr["variant"] = runs["variant"].values
+     fr.groupby("variant").mean().T.to_csv(os.path.join(out_dir, "feature_frequency.csv"))
+ 
+-    contrasts = _save_stats(runs, args.n_boot, out_dir, suffix="")
++    contrasts = _save_stats(runs, args, out_dir, suffix="")
+ 
+     if dedup_eval is not None and rows_dedup:
+         runs_dd = pd.DataFrame(rows_dedup)
+         runs_dd.to_csv(os.path.join(out_dir, "runs_test_dedup.csv"), index=False)
+-        _save_stats(runs_dd, args.n_boot, out_dir, suffix="_test_dedup")
++        _save_stats(runs_dd, args, out_dir, suffix="_test_dedup")
+ 
+     make_plots(runs, conv_df, base, bundle.name, out_dir)
+ 
+-    cfg = {"args": vars(args), "params": params.to_dict(), "dataset_info": bundle.info,
+-           "candidate_features": bundle.features, "seeds": seeds,
+-           "n_columns_search": sd.prep.n_columns, "n_columns_final": fd.prep.n_columns,
+-           "env": environment_info(args.threads)}
+-    with open(os.path.join(out_dir, "run_config.json"), "w", encoding="utf-8") as fh:
+-        json.dump(cfg, fh, indent=2, default=str)
++    cfg["status"] = "complete"
++    cfg["completed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
++    write_json_atomic(config_path, cfg)
+ 
+     print_summary(runs, contrasts, base, bundle.name)
+     return runs, contrasts
+@@ -295,14 +442,30 @@ def main():
+     from threadpoolctl import threadpool_limits
+     with threadpool_limits(limits=args.threads):
+         t0 = time.time()
++        bundles = []
+         if args.dataset in ("unsw", "both"):
+             unsw_bundle = load_unsw(args.unsw_train, args.unsw_test,
+                                     dedup_dev=not args.no_dedup_unsw)
+-            run_dataset("unsw", unsw_bundle, args, os.path.join(args.out, "UNSW-NB15"))
++            bundles.append(("unsw", unsw_bundle, "UNSW-NB15"))
+         if args.dataset in ("cicids", "both"):
+             cicids_bundle = load_cicids(args.cicids, split_seed=2026,
+-                                        test_csv=args.cicids_test)
+-            run_dataset("cicids", cicids_bundle, args, os.path.join(args.out, "CIC-IDS2017"))
++                                        test_csv=args.cicids_test, manifest_path=args.cicids_manifest)
++            if args.profile == "main":
++                manifest = cicids_bundle.info["partition_manifest"]
++                selection = manifest["selection"]
++                if (selection["target_total_rows"] != 126039 or selection["seed"] != 202601
++                        or selection["target_dev_rows"] != 88227
++                        or selection["target_test_rows"] != 37812
++                        or manifest["seed"] != 202601 or manifest["split"]["seed"] != 202601):
++                    raise ValueError("Profil main memerlukan target CIC 126.039 dan seed subsampling/SGKF 202601")
++            bundles.append(("cicids", cicids_bundle, "CIC-IDS2017"))
++        # Seluruh berkas dimuat dan identitas partisi diperiksa sebelum pencarian.
++        for _, _, folder in bundles:
++            target = Path(args.out) / folder
++            if target.is_dir() and any(target.iterdir()):
++                raise FileExistsError(f"Direktori hasil tidak kosong: {target}; pilih --out baru")
++        for name, bundle, folder in bundles:
++            run_dataset(name, bundle, args, os.path.join(args.out, folder))
+         print(f"\nSelesai dalam {(time.time() - t0) / 60:.1f} menit. Hasil: {args.out}")
+ 
+ 
+diff --git a/stats_analysis.py b/stats_analysis.py
+index 8165616..a66d25c 100644
+--- a/stats_analysis.py
++++ b/stats_analysis.py
+@@ -1,21 +1,41 @@
+-"""Uji statistik ablasi, per dataset.
++"""Analisis ablasi berpasangan untuk satu dataset.
+ 
+-Y = -fitness
+-Delta0 = Y(V1) - Y(V0), Delta1 = Y(V3) - Y(V2), I = Delta1 - Delta0
+-Koreksi Holm untuk {Delta0, Delta1, I}.
++Y = -fitness; Delta0 = Y(V1)-Y(V0), Delta1 = Y(V3)-Y(V2), I = Delta1-Delta0.
++Koreksi Holm mencakup tiga kontras dalam satu metrik dan satu dataset.
++Wilcoxon memakai distribusi tanda kondisional atas midrank nonnol, sehingga
++peringkat seri ikut ditangani dalam distribusi eksak yang dihitung.
+ """
+ from __future__ import annotations
+ 
+ import itertools
+-from typing import Dict, List, Optional
++from typing import Dict, List, Optional, Sequence
+ 
+ import numpy as np
+ import pandas as pd
+ from scipy import stats
+ 
+ 
++VARIANTS = ("V0", "V1", "V2", "V3")
++DEFAULT_WILCOXON_REASON = (
++    "Uji signed-rank ditetapkan sebelum inspeksi nilai-p; "
++    "interpretasi lokasi mensyaratkan distribusi selisih simetris."
++)
++
++
++def _finite_diff(d: np.ndarray) -> np.ndarray:
++    """Tolak kegagalan masukan, jangan mengubahnya menjadi p = 1."""
++    d = np.asarray(d, dtype=float)
++    if d.ndim != 1 or d.size == 0 or not np.isfinite(d).all():
++        raise ValueError("Selisih harus berupa vektor satu dimensi, tidak kosong, dan finite.")
++    return d
++
++
+ def holm(pvals: List[float]) -> List[float]:
+-    p = np.asarray(pvals, float)
++    p = np.asarray(pvals, dtype=float)
++    if p.ndim != 1 or p.size == 0 or not np.isfinite(p).all():
++        raise ValueError("Nilai-p Holm harus berupa vektor tidak kosong dan finite.")
++    if ((p < 0) | (p > 1)).any():
++        raise ValueError("Nilai-p Holm harus berada dalam [0, 1].")
+     m = len(p)
+     order = np.argsort(p)
+     adj = np.empty(m)
+@@ -27,16 +47,22 @@ def holm(pvals: List[float]) -> List[float]:
+ 
+ 
+ def rank_biserial(d: np.ndarray) -> float:
++    d = _finite_diff(d)
+     d = d[d != 0]
+     if d.size == 0:
+-        return 0.0
+-    r = stats.rankdata(np.abs(d))
++        return float("nan")  # Penyebut nol: ukuran efek tidak terdefinisi.
++    r = stats.rankdata(np.abs(d), method="average")
+     wp, wm = r[d > 0].sum(), r[d < 0].sum()
+     return float((wp - wm) / (wp + wm))
+ 
+ 
+ def bootstrap_ci(d: np.ndarray, n_boot: int = 10_000, seed: int = 12345,
+                  stat=np.mean, level: float = 0.95):
++    d = _finite_diff(d)
++    if not isinstance(n_boot, (int, np.integer)) or n_boot < 1:
++        raise ValueError("n_boot harus berupa bilangan bulat positif.")
++    if not 0 < level < 1:
++        raise ValueError("Level interval harus berada dalam (0, 1).")
+     rng = np.random.default_rng(seed)
+     idx = rng.integers(0, d.size, size=(n_boot, d.size))
+     boots = stat(d[idx], axis=1)
+@@ -45,16 +71,40 @@ def bootstrap_ci(d: np.ndarray, n_boot: int = 10_000, seed: int = 12345,
+ 
+ 
+ def wilcoxon_p(d: np.ndarray) -> float:
++    """Nilai-p dua sisi dari seluruh tanda atas midrank nonnol yang teramati.
++
++    Selisih tepat nol dikeluarkan. Midrank dikalikan dua agar jumlah peringkat
++    berupa bilangan bulat. Pemrograman dinamis menghitung banyaknya setiap
++    jumlah W+ tanpa mencacah 2**n vektor tanda. Ekor dua sisi mencakup jumlah
++    yang setidaknya sejauh observasi dari pusat distribusi. Hitungan memakai
++    integer Python, sehingga tidak meluap pada n = 30 (atau n > 63).
++
++    Eksak merujuk pada distribusi kondisional ini; asumsi simetri/invariansi
++    tanda tetap diperlukan untuk interpretasi inferensialnya.
++    """
++    d = _finite_diff(d)
+     nz = d[d != 0]
+-    if nz.size < 2:
+-        return 1.0
+-    try:
+-        return float(stats.wilcoxon(nz, method="exact", alternative="two-sided").pvalue)
+-    except ValueError:
++    if nz.size == 0:
+         return 1.0
++    ranks2 = np.rint(2 * stats.rankdata(np.abs(nz), method="average")).astype(int)
++    total = int(ranks2.sum())
++    observed = int(ranks2[nz > 0].sum())
++    counts = [0] * (total + 1)
++    counts[0] = 1
++    reachable = 0
++    for rank in ranks2:
++        weight = int(rank)
++        for score in range(reachable, -1, -1):
++            counts[score + weight] += counts[score]
++        reachable += weight
++    distance = abs(2 * observed - total)
++    extreme = sum(count for score, count in enumerate(counts)
++                  if abs(2 * score - total) >= distance)
++    return float(extreme / (1 << int(nz.size)))
+ 
+ 
+ def sign_test_p(d: np.ndarray) -> float:
++    d = _finite_diff(d)
+     nz = d[d != 0]
+     if nz.size == 0:
+         return 1.0
+@@ -62,10 +112,13 @@ def sign_test_p(d: np.ndarray) -> float:
+ 
+ 
+ def signflip_perm_p(d: np.ndarray, n_perm: int = 100_000, seed: int = 54321) -> float:
+-    """Uji permutasi tanda dua sisi untuk rata-rata I."""
++    """Uji pembalikan tanda dua sisi untuk rerata I (asumsi tetap diperlukan)."""
++    d = _finite_diff(d)
++    if not isinstance(n_perm, (int, np.integer)) or n_perm < 1:
++        raise ValueError("n_perm harus berupa bilangan bulat positif.")
+     obs = abs(d.mean())
+     n = d.size
+-    if n <= 16:  # eksak
++    if n <= 16:
+         signs = np.array(list(itertools.product([1, -1], repeat=n)))
+         null = np.abs((signs * d).mean(axis=1))
+         return float(np.mean(null >= obs - 1e-15))
+@@ -76,47 +129,138 @@ def signflip_perm_p(d: np.ndarray, n_perm: int = 100_000, seed: int = 54321) ->
+ 
+ 
+ def describe_diff(d: np.ndarray, n_boot: int, seed: int) -> Dict[str, float]:
++    d = _finite_diff(d)
+     lo, hi = bootstrap_ci(d, n_boot, seed)
+-    return {"n": int(d.size), "mean": float(d.mean()), "median": float(np.median(d)),
++    nz = d[d != 0]
++    _, counts = np.unique(np.abs(nz), return_counts=True)
++    return {"n": int(d.size), "n_nonzero": int(nz.size), "n_zero": int((d == 0).sum()),
++            "tied_abs_groups": int((counts > 1).sum()),
++            "mean": float(d.mean()), "median": float(np.median(d)),
+             "sd": float(d.std(ddof=1)) if d.size > 1 else 0.0,
+             "ci95_low": lo, "ci95_high": hi,
+             "wins": int((d > 0).sum()), "ties": int((d == 0).sum()), "losses": int((d < 0).sum())}
+ 
+ 
++def validate_runs(runs: pd.DataFrame, metrics: Sequence[str], *,
++                  expected_seeds: Optional[Sequence[int]] = None) -> pd.DataFrame:
++    """Validasi blok lengkap; kembalikan salinan dengan seed integer.
++
++    Tanpa expected_seeds, semua seed yang ditemukan harus mempunyai V0--V3.
++    Daftar eksplisit diperlukan untuk mendeteksi satu blok seed yang hilang
++    seluruhnya; runner memasok daftar yang ditetapkan untuk setiap profil.
++    """
++    required = {"dataset", "seed", "variant", *metrics}
++    missing = sorted(required - set(runs.columns))
++    if missing:
++        raise ValueError(f"Kolom hasil tidak lengkap: {missing}.")
++    if runs.empty:
++        raise ValueError("Hasil percobaan kosong.")
++    if runs["dataset"].isna().any() or runs["dataset"].nunique() != 1:
++        raise ValueError("Analisis harus memuat tepat satu dataset tanpa label kosong.")
++    if runs["variant"].isna().any() or set(runs["variant"]) != set(VARIANTS):
++        raise ValueError("Hasil harus memuat tepat empat varian V0, V1, V2, V3.")
++    checked = runs.copy()
++    seed_values = pd.to_numeric(checked["seed"], errors="coerce").to_numpy(dtype=float)
++    if (not np.isfinite(seed_values).all() or (seed_values < 0).any()
++            or not np.equal(seed_values, np.floor(seed_values)).all()
++            or (seed_values >= np.iinfo(np.int64).max).any()):
++        raise ValueError("Seed harus berupa bilangan bulat nonnegatif yang valid.")
++    checked["seed"] = seed_values.astype(np.int64)
++    if checked.duplicated(["seed", "variant"]).any():
++        raise ValueError("Pasangan seed-varian duplikat; analisis tidak boleh merata-ratakannya.")
++    actual = sorted(checked["seed"].unique().tolist())
++    if expected_seeds is None:
++        expected = actual
++    else:
++        expected = list(expected_seeds)
++        if (not expected or any(not isinstance(s, (int, np.integer)) or isinstance(s, bool)
++                                or s < 0 for s in expected)
++                or len(expected) != len(set(expected))):
++            raise ValueError("Daftar expected_seeds harus berisi integer nonnegatif yang unik.")
++        if set(actual) != set(expected):
++            raise ValueError("Seed aktual tidak sama dengan daftar seed yang ditetapkan.")
++    expected_keys = {(int(s), v) for s in expected for v in VARIANTS}
++    actual_keys = set(zip(checked["seed"], checked["variant"]))
++    if actual_keys != expected_keys:
++        raise ValueError("Blok seed tidak lengkap: setiap seed harus memuat V0, V1, V2, V3.")
++    for metric in metrics:
++        values = pd.to_numeric(checked[metric], errors="coerce").to_numpy(dtype=float)
++        if not np.isfinite(values).all():
++            raise ValueError(f"Metrik {metric!r} memuat nilai tidak numerik atau tidak finite.")
++        checked[metric] = values
++    return checked
++
++
+ def ablation_contrasts(runs: pd.DataFrame, metric: str, higher_is_better: bool,
+-                       n_boot: int = 10_000, seed: int = 2026) -> pd.DataFrame:
+-    """Kontras Delta0, Delta1, dan I untuk satu metrik pada satu dataset."""
+-    wide = runs.pivot_table(index="seed", columns="variant", values=metric)
+-    wide = wide.dropna(subset=[v for v in ("V0", "V1", "V2", "V3") if v in wide.columns])
+-    sgn = 1.0 if higher_is_better else -1.0
+-    Y = sgn * wide
++                       n_boot: int = 10_000, seed: int = 2026, *,
++                       expected_seeds: Optional[Sequence[int]] = None,
++                       primary_test: str = "wilcoxon", primary_test_reason: Optional[str] = None,
++                       n_perm: int = 100_000, permutation_seed: int = 54321) -> pd.DataFrame:
++    """Kontras per metrik/dataset dengan metode yang dipilih sebelum nilai-p.
++
++    primary_test memilih Wilcoxon atau uji tanda untuk Delta0 dan Delta1.
++    Uji interaksi tetap sign-flip. Pemilihan cadangan tidak dilakukan otomatis
++    dari nilai-p atau uji pendahuluan; alasan eksplisit wajib untuk uji tanda.
++    Bootstrap menginisialisasi ulang RNG seed yang sama pada setiap kontras.
++    """
++    if primary_test not in ("wilcoxon", "sign"):
++        raise ValueError("primary_test harus 'wilcoxon' atau 'sign'.")
++    reason = (primary_test_reason or "").strip()
++    if primary_test == "sign" and not reason:
++        raise ValueError("Alasan pemilihan uji tanda harus dicatat sebelum analisis nilai-p.")
++    if not reason:
++        reason = DEFAULT_WILCOXON_REASON
++    checked = validate_runs(runs, [metric], expected_seeds=expected_seeds)
++    wide = checked.pivot(index="seed", columns="variant", values=metric).sort_index()
++    Y = (1.0 if higher_is_better else -1.0) * wide
+     d0 = (Y["V1"] - Y["V0"]).to_numpy()
+     d1 = (Y["V3"] - Y["V2"]).to_numpy()
+     inter = d1 - d0
+     rows = []
+-    for name, d, test in (("Delta0 = V1 - V0 (LF | LS off)", d0, "wilcoxon"),
+-                          ("Delta1 = V3 - V2 (LF | LS on)", d1, "wilcoxon"),
+-                          ("I = Delta1 - Delta0 (interaksi)", inter, "permutation")):
+-        row = {"metric": metric, "contrast": name}
++    for name, d, interaction in (("Delta0 = V1 - V0 (LF | LS off)", d0, False),
++                                  ("Delta1 = V3 - V2 (LF | LS on)", d1, False),
++                                  ("I = Delta1 - Delta0 (interaksi)", inter, True)):
++        row = {"dataset": checked["dataset"].iloc[0], "metric": metric, "contrast": name}
+         row.update(describe_diff(d, n_boot, seed))
+-        if test == "wilcoxon":
++        row.update({"bootstrap_seed": int(seed), "bootstrap_replicates": int(n_boot),
++                    "bootstrap_method": "percentile_paired_seed_blocks",
++                    "rank_biserial": rank_biserial(d),
++                    "rank_biserial_status": ("undefined_all_zero" if row["n_nonzero"] == 0
++                                             else "defined")})
++        if not interaction:
+             row["p_wilcoxon"] = wilcoxon_p(d)
+             row["p_sign"] = sign_test_p(d)
+-            row["p_primary"] = row["p_wilcoxon"]
+-            row["rank_biserial"] = rank_biserial(d)
++            row["p_primary"] = row["p_wilcoxon"] if primary_test == "wilcoxon" else row["p_sign"]
++            row["primary_test"] = ("wilcoxon_conditional_exact" if primary_test == "wilcoxon"
++                                   else "sign_exact")
++            row["primary_test_reason"] = reason
++            row["p_wilcoxon_method"] = "conditional_midrank_dynamic_programming"
++            row["signflip_seed"] = np.nan
++            row["signflip_replicates"] = np.nan
+         else:
+             row["p_wilcoxon"] = np.nan
+             row["p_sign"] = np.nan
+-            row["p_primary"] = signflip_perm_p(d)
+-            row["rank_biserial"] = rank_biserial(d)
++            row["p_primary"] = signflip_perm_p(d, n_perm=n_perm, seed=permutation_seed)
++            exact = d.size <= 16
++            row["primary_test"] = "signflip_exact" if exact else "signflip_monte_carlo"
++            row["primary_test_reason"] = (
++                "Uji interaksi ditetapkan sebelumnya; klaim inferensial mensyaratkan "
++                "invariansi distribusi terhadap pembalikan tanda dan blok independen."
++            )
++            row["p_wilcoxon_method"] = "not_applicable"
++            row["signflip_seed"] = np.nan if exact else int(permutation_seed)
++            row["signflip_replicates"] = (1 << int(d.size)) if exact else int(n_perm)
+         rows.append(row)
+     out = pd.DataFrame(rows)
+     out["p_holm"] = holm(out["p_primary"].tolist())
++    out["holm_family_size"] = 3
+     return out
+ 
+ 
+-def summarize_variants(runs: pd.DataFrame, metrics: List[str]) -> pd.DataFrame:
+-    g = runs.groupby("variant")[metrics]
++def summarize_variants(runs: pd.DataFrame, metrics: List[str], *,
++                       expected_seeds: Optional[Sequence[int]] = None) -> pd.DataFrame:
++    checked = validate_runs(runs, metrics, expected_seeds=expected_seeds)
++    g = checked.groupby("variant")[metrics]
+     parts = []
+     for stat in ("mean", "std", "median", "min", "max"):
+         s = getattr(g, stat)()
+diff --git a/tests/test_data_protocol.py b/tests/test_data_protocol.py
+new file mode 100644
+index 0000000..473d929
+--- /dev/null
++++ b/tests/test_data_protocol.py
+@@ -0,0 +1,183 @@
++"""Regression checks for the audited data protocol (synthetic CSVs only)."""
++import importlib
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++import numpy as np
++import pandas as pd
++
++PACKAGE_ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(PACKAGE_ROOT.parent))
++data = importlib.import_module(f"{PACKAGE_ROOT.name}.data")
++builder = importlib.import_module(f"{PACKAGE_ROOT.name}.build_cicids_disjoint")
++evaluation = importlib.import_module(f"{PACKAGE_ROOT.name}.evaluation")
++
++
++class DataProtocolTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name)
++
++    def fixture(self):
++        raw_dir = self.root / "raw"
++        raw_dir.mkdir(exist_ok=True)
++        i = np.arange(400)
++        frame = pd.DataFrame({
++            "Destination Port": i,
++            "Flow Bytes/s": np.where(i % 13 == 0, np.nan, i * 2.0),
++            "Fwd Header Length.1": 1,
++            "Label": np.where(i % 4 == 0, "Bot", "BENIGN"),
++        })
++        for part in range(8):
++            frame.iloc[part * 50:(part + 1) * 50].to_csv(raw_dir / f"day_{part}.csv", index=False)
++        pilot = self.root / "pilot.csv"
++        frame.iloc[:10].to_csv(pilot, index=False)
++        dev, test = self.root / "dev.csv", self.root / "test.csv"
++        return raw_dir, pilot, dev, test
++
++    def build_fixture(self):
++        raw, pilot, dev, test = self.fixture()
++        manifest = builder.build_partitions(str(raw), str(pilot), str(dev), str(test), 210, 90, 202601)
++        path = self.root / "test_manifest.json"
++        return raw, pilot, dev, test, path, manifest
++
++    def test_missing_numeric_values_are_retained_and_hashes_normalized(self):
++        frame = pd.DataFrame({"x": [1., 2., 3.], "rate": [np.inf, -np.inf, np.nan],
++                              "Label": ["BENIGN", "Bot", "BENIGN"]})
++        clean = builder._clean_frame(frame)
++        self.assertEqual(len(clean), 3)
++        self.assertTrue(clean["rate"].isna().all())
++        left = pd.DataFrame({"x": [0, 1], "rate": [np.inf, np.nan]})
++        right = pd.DataFrame({"x": [-0.0, 1.0], "rate": [np.nan, np.nan]})
++        np.testing.assert_array_equal(data.feature_hashes(left, ["x", "rate"]),
++                                      data.feature_hashes(right, ["x", "rate"]))
++        p = self.root / "missing.csv"
++        frame.to_csv(p, index=False)
++        loaded, _, _ = data._clean_cicids_df(str(p))
++        self.assertEqual(len(loaded), len(clean))
++        self.assertTrue(loaded["rate"].isna().all())
++
++    def test_group_sampling_preserves_conflicting_labels(self):
++        # Each feature group contains a normal row and an attack row.
++        frame = pd.DataFrame({"x": np.repeat(np.arange(100), 2),
++                              "Label": np.tile(["BENIGN", "ATTACK"], 100)})
++        hashes = data.feature_hashes(frame, ["x"])
++        index = builder._sample_groups_stratified(frame, hashes, 100, 202601)
++        chosen = frame.loc[index]
++        self.assertEqual(len(chosen), 100)
++        self.assertTrue(chosen.groupby("x").size().eq(2).all())
++        np.testing.assert_array_equal(index, builder._sample_groups_stratified(frame, hashes, 100, 202601))
++        dev, test, fold_id = builder._sgkf_main_split(chosen.reset_index(drop=True), ["x"], 202601)
++        self.assertFalse(set(dev.x) & set(test.x))
++        self.assertEqual(len(test), int((fold_id < 3).sum()))
++        self.assertEqual(set(fold_id), set(range(10)))
++
++    def test_builder_manifest_and_loader_agree(self):
++        raw, pilot, dev, test, manifest_path, manifest = self.build_fixture()
++        self.assertEqual(manifest["n_non_pilot_pool"], 390)
++        self.assertEqual(manifest["selection"]["actual"]["rows"], 300)
++        self.assertEqual(manifest["n_unused_non_pilot_rows"], 90)
++        self.assertEqual(manifest["split"]["test_folds"], [0, 1, 2])
++        self.assertEqual(len(manifest["raw_files"]), 8)
++        self.assertTrue(all(len(x["sha256"]) == 64 for x in manifest["raw_files"]))
++        self.assertTrue(all(v == 0 for v in manifest["verified_zero_hash_overlap"].values()))
++        b = data.load_cicids(str(dev), test_csv=str(test), manifest_path=str(manifest_path))
++        self.assertEqual(len(b.dev) + len(b.test), 300)
++        self.assertEqual(b.info["partition_manifest"]["protocol"], "cicids2017_sgkf10_nonpilot_v1")
++        self.assertEqual(set(manifest["versions"]), {"numpy", "pandas", "scipy", "scikit-learn"})
++        assignment = pd.read_csv(self.root / manifest["split_assignment"]["path"])
++        self.assertEqual(len(assignment), len(b.dev) + len(b.test))
++        self.assertTrue((assignment.loc[assignment.partition == "test", "fold"] < 3).all())
++        self.assertGreater(int(b.dev.isna().any(axis=1).sum() + b.test.isna().any(axis=1).sum()), 0)
++        pilot_frame, feats, _ = data._clean_cicids_df(str(pilot))
++        pilot_hash = set(data.feature_hashes(pilot_frame, feats))
++        self.assertFalse(pilot_hash & set(data.feature_hashes(b.dev, feats)))
++        self.assertFalse(pilot_hash & set(data.feature_hashes(b.test, feats)))
++
++    def test_manifest_rejects_wrong_checksum_method_and_counts(self):
++        _, _, dev, test, path, manifest = self.build_fixture()
++        original = dev.read_bytes()
++        dev.write_bytes(original + b"\n")
++        with self.assertRaisesRegex(ValueError, "Checksum"):
++            data.validate_cicids_manifest(str(path), str(dev), str(test))
++        dev.write_bytes(original)
++        manifest["split"]["method"] = "train_test_split"
++        path.write_text(json.dumps(manifest))
++        with self.assertRaisesRegex(ValueError, "SGKF"):
++            data.validate_cicids_manifest(str(path), str(dev), str(test))
++        manifest["split"]["method"] = "StratifiedGroupKFold"
++        manifest["main_dev"]["rows"] += 1
++        path.write_text(json.dumps(manifest))
++        with self.assertRaisesRegex(ValueError, "Jumlah baris"):
++            data.load_cicids(str(dev), test_csv=str(test), manifest_path=str(path))
++
++    def test_builder_requires_eight_raw_files_and_sufficient_classes(self):
++        raw, pilot, dev, test = self.fixture()
++        (raw / "day_7.csv").unlink()
++        with self.assertRaisesRegex(ValueError, "8 CSV"):
++            builder.build_partitions(str(raw), str(pilot), str(dev), str(test), 210, 90)
++        tiny = pd.DataFrame({"x": range(18), "Label": ["BENIGN"] * 9 + ["ATTACK"] * 9})
++        with self.assertRaisesRegex(ValueError, "10 baris"):
++            builder._sgkf_main_split(tiny, ["x"], 202601)
++
++    def test_builder_does_not_overwrite_outputs_without_explicit_option(self):
++        raw, pilot, dev, test, _, _ = self.build_fixture()
++        before = dev.read_bytes()
++        with self.assertRaisesRegex(FileExistsError, "sudah ada"):
++            builder.build_partitions(str(raw), str(pilot), str(dev), str(test), 210, 90)
++        self.assertEqual(before, dev.read_bytes())
++
++    def test_float_csv_round_trip_keeps_feature_group_identity(self):
++        x = np.array([0.12345678901234566, 1.0000000000000002, 1.2345678901234567e-19])
++        frame = pd.DataFrame({"x": x, "Label": ["BENIGN", "Bot", "BENIGN"]})
++        path = self.root / "round_trip.csv"
++        frame.to_csv(path, index=False)
++        loaded, _, _ = data._clean_cicids_df(str(path))
++        np.testing.assert_array_equal(data.feature_hashes(frame, ["x"]),
++                                      data.feature_hashes(loaded, ["x"]))
++
++    def test_unsw_reports_overlap_without_removing_test_rows(self):
++        tr = pd.DataFrame({"x": [1, 1, 2, 3], "proto": ["tcp"] * 4,
++                           "attack_cat": ["unused"] * 4, "label": [0, 0, 1, 0]})
++        te = pd.DataFrame({"x": [1, 1, 4], "proto": ["tcp"] * 3,
++                           "attack_cat": ["unused"] * 3, "label": [1, 1, 0]})
++        tr_path, te_path = self.root / "train.csv", self.root / "test.csv"
++        tr.to_csv(tr_path, index=False)
++        te.to_csv(te_path, index=False)
++        b = data.load_unsw(str(tr_path), str(te_path))
++        self.assertEqual((len(b.dev), len(b.test), len(b.test_dedup)), (3, 3, 2))
++        overlap = b.info["feature_overlap_dev_test"]
++        self.assertEqual(overlap["n_overlap_groups"], 1)
++        self.assertEqual(overlap["n_overlap_rows_dev"], 1)
++        self.assertEqual(overlap["n_overlap_rows_test"], 2)
++        self.assertEqual(overlap["n_conflicting_label_overlap_groups"], 1)
++        self.assertEqual(b.info["feature_overlap_dev_test_dedup"]["n_overlap_rows_test"], 1)
++
++    def test_final_evaluation_refits_and_retains_fresh_timings(self):
++        frame = pd.DataFrame({"x": [0, 1, 2, 3], "y": [0, 0, 1, 1]})
++        prep = data.GroupedPreprocessor(["x"], []).fit(frame)
++        fd = data.FinalData(prep.transform(frame), frame.y.to_numpy(),
++                            prep.transform(frame), frame.y.to_numpy(), prep)
++        evaluator = evaluation.FinalEvaluator(fd, k=1)
++        with patch.object(evaluation, "make_knn") as factory, \
++             patch.object(evaluation.time, "perf_counter", side_effect=[0., 1., 3., 10., 14., 19.]):
++            clf = factory.return_value
++            clf.predict.return_value = frame.y.to_numpy()
++            first = evaluator.evaluate(np.array([1]))
++            second = evaluator.evaluate(np.array([1]))
++            self.assertEqual(clf.fit.call_count, 2)
++            self.assertEqual(clf.predict.call_count, 2)
++        self.assertEqual((first["final_fit_s"], first["final_predict_s"]), (1., 2.))
++        self.assertEqual((second["final_fit_s"], second["final_predict_s"]), (4., 5.))
++        self.assertEqual(first["macro_f1"], second["macro_f1"])
++        with self.assertRaisesRegex(ValueError, "sedikitnya satu"):
++            evaluator.evaluate(np.array([0]))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_runner.py b/tests/test_runner.py
+new file mode 100644
+index 0000000..38914cc
+--- /dev/null
++++ b/tests/test_runner.py
+@@ -0,0 +1,128 @@
++"""Validasi profil dan alur hasil: data sintetis, tanpa eksperimen NIDS."""
++import contextlib
++import importlib
++import io
++import json
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++import numpy as np
++import pandas as pd
++from threadpoolctl import threadpool_limits
++
++PACKAGE = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(PACKAGE.parent))
++runner = importlib.import_module(PACKAGE.name + ".run_pilot")
++data = importlib.import_module(PACKAGE.name + ".data")
++
++
++class ProfileTests(unittest.TestCase):
++    def reject(self, argv):
++        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
++            runner.parse_args(argv)
++
++    def test_profile_is_explicit_and_main_cannot_use_implicit_pilot_data(self):
++        self.reject([])
++        self.reject(["--seeds", "30"])
++        self.reject(["--profile", "main"])
++        self.reject(["--profile", "main", "--cicids", "dev.csv", "--cicids-test", "test.csv"])
++
++    def test_main_has_locked_settings_and_distinct_inputs(self):
++        a = runner.parse_args(["--profile", "main", "--cicids", "dev.csv", "--cicids-test",
++                               "test.csv", "--cicids-manifest", "manifest.json"])
++        self.assertEqual((a.seeds, a.budget, a.final_train_size, a.hoa_mode, a.lf_scale),
++                         (30, 1500, 20000, "matlab", 0.05))
++        self.reject(["--profile", "main", "--dataset", "unsw", "--seeds", "5"])
++        self.reject(["--profile", "main", "--dataset", "unsw", "--no-cache"])
++        self.reject(["--profile", "main", "--dataset", "unsw", "--analysis-seed", "4"])
++
++    def test_quick_and_pilot_have_distinct_profiles(self):
++        quick = runner.parse_args(["--quick"])
++        pilot = runner.parse_args(["--profile", "pilot"])
++        self.assertEqual((quick.profile, quick.seeds, quick.budget), ("quick", 2, 300))
++        self.assertEqual((pilot.seeds, pilot.budget, pilot.hoa_mode, pilot.lf_scale,
++                          pilot.no_dedup_unsw), (5, 600, "text", 1.0, True))
++        self.reject(["--profile", "main", "--quick"])
++
++    def test_sign_test_requires_reason_and_custom_validates_inputs(self):
++        self.reject(["--profile", "custom", "--primary-test", "sign"])
++        a = runner.parse_args(["--profile", "custom", "--primary-test", "sign",
++                               "--primary-test-reason", "Aturan konservatif ditetapkan sebelum analisis."])
++        self.assertEqual(a.primary_test, "sign")
++        self.reject(["--profile", "custom", "--budget", "2", "--pop", "4"])
++        self.reject(["--profile", "custom", "--lf-scale", "nan"])
++
++
++def synthetic_bundle():
++    rng = np.random.default_rng(7402)
++    frame = pd.DataFrame(rng.normal(size=(160, 4)), columns=["a", "b", "c", "d"])
++    frame["y"] = np.tile([0, 1], 80)
++    return data.DatasetBundle("fixture", frame.iloc[:120].copy(), frame.iloc[120:].copy(),
++                              ["a", "b", "c", "d"], [], {})
++
++
++def small_args():
++    return runner.parse_args(["--profile", "custom", "--seeds", "2", "--budget", "12",
++                              "--pop", "4", "--search-size", "60", "--final-train-size", "60",
++                              "--threads", "1", "--n-boot", "100", "--n-perm", "1000"])
++
++
++class ExecutionTests(unittest.TestCase):
++    def test_main_rejects_silent_reduction_of_training_sizes(self):
++        args = runner.parse_args(["--profile", "main", "--dataset", "unsw"])
++        with tempfile.TemporaryDirectory() as td:
++            with self.assertRaisesRegex(ValueError, "terlalu kecil"):
++                runner.run_dataset("fixture", synthetic_bundle(), args, td)
++
++    def test_small_complete_run_records_method_and_progress(self):
++        with tempfile.TemporaryDirectory() as td, threadpool_limits(limits=1), \
++                contextlib.redirect_stdout(io.StringIO()), patch.object(runner, "make_plots"):
++            runs, contrasts = runner.run_dataset("fixture", synthetic_bundle(), small_args(), td)
++            cfg = json.loads((Path(td) / "run_config.json").read_text())
++            self.assertEqual(cfg["status"], "complete")
++            self.assertEqual(cfg["completed_runs"], cfg["expected_runs"])
++            self.assertEqual(len(runs), 8)
++            self.assertEqual(set(runs["requests"]), {12})
++            self.assertEqual(set(contrasts["n"]), {2})
++            self.assertEqual(set(contrasts["holm_family_size"]), {3})
++            self.assertIn("wilcoxon_conditional_exact", set(contrasts["primary_test"]))
++            self.assertEqual(cfg["final_evaluation"], "fresh_fit_predict_per_run")
++            self.assertEqual(cfg["analysis"]["bootstrap_seed"], 2026)
++            self.assertIn("run_pilot.py", cfg["code"]["source_sha256"])
++            self.assertEqual(len(pd.read_csv(Path(td) / "runs.partial.csv")), 8)
++            self.assertEqual(len(list((Path(td) / "checkpoints").glob("*_convergence.csv"))), 8)
++            self.assertEqual(len(list((Path(td) / "checkpoints").glob("*_diagnostics.csv"))), 8)
++
++    def test_interruption_keeps_first_completed_run_and_not_complete_status(self):
++        original = runner.run_variant
++        calls = 0
++        def interrupted(*args, **kwargs):
++            nonlocal calls
++            calls += 1
++            if calls == 2:
++                raise RuntimeError("simulated interruption")
++            return original(*args, **kwargs)
++        with tempfile.TemporaryDirectory() as td, threadpool_limits(limits=1), \
++                contextlib.redirect_stdout(io.StringIO()), patch.object(runner, "run_variant", interrupted):
++            with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
++                runner.run_dataset("fixture", synthetic_bundle(), small_args(), td)
++            cfg = json.loads((Path(td) / "run_config.json").read_text())
++            self.assertEqual(cfg["status"], "running")
++            self.assertEqual(cfg["completed_runs"], 1)
++            self.assertEqual(len(pd.read_csv(Path(td) / "runs.partial.csv")), 1)
++            self.assertFalse((Path(td) / "contrasts.csv").exists())
++
++    def test_existing_results_are_not_overwritten(self):
++        with tempfile.TemporaryDirectory() as td:
++            sentinel = Path(td) / "existing.txt"
++            sentinel.write_text("existing result")
++            with self.assertRaises(FileExistsError):
++                runner.run_dataset("fixture", synthetic_bundle(), small_args(), td)
++            self.assertEqual(sentinel.read_text(), "existing result")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/test_stats_analysis.py b/tests/test_stats_analysis.py
+new file mode 100644
+index 0000000..b66c813
+--- /dev/null
++++ b/tests/test_stats_analysis.py
+@@ -0,0 +1,150 @@
++"""Pengaman regresi untuk temuan audit statistik 10 Desember 2026."""
++import itertools
++import unittest
++
++import numpy as np
++import pandas as pd
++from scipy import stats
++
++import stats_analysis as sa
++
++
++def example_runs():
++    rows = []
++    differences = [1, -7, -6, 7, -2]
++    for seed, delta in enumerate(differences):
++        for variant, value in zip(sa.VARIANTS, (10, 11 + seed, 20, 20 + delta)):
++            rows.append({"dataset": "fixture", "seed": seed, "variant": variant,
++                         "score": float(value)})
++    return pd.DataFrame(rows)
++
++
++def enumerated_signed_rank(d):
++    """Oracle uji: pencacahan tanda langsung, terpisah dari algoritma DP."""
++    d = np.asarray(d, dtype=float)
++    d = d[d != 0]
++    if len(d) == 0:
++        return 1.0
++    ranks = stats.rankdata(abs(d), method="average")
++    observed = abs(np.sum(np.sign(d) * ranks))
++    extreme = 0
++    for signs in itertools.product((-1, 1), repeat=len(d)):
++        extreme += abs(np.dot(signs, ranks)) >= observed
++    return extreme / 2 ** len(d)
++
++
++class ExactSignedRankTests(unittest.TestCase):
++    def test_pilot_ties_match_conditional_enumeration(self):
++        d = np.array([1, -7, -6, 7, -2])
++        self.assertEqual(sa.wilcoxon_p(d), 22 / 32)
++        self.assertEqual(sa.wilcoxon_p(d), enumerated_signed_rank(d))
++
++    def test_varied_ties_and_zeros_against_independent_oracle(self):
++        rng = np.random.default_rng(2306)
++        for size in (1, 2, 5, 9):
++            for _ in range(8):
++                d = rng.integers(-4, 5, size=size)
++                with self.subTest(d=d.tolist()):
++                    self.assertEqual(sa.wilcoxon_p(d), enumerated_signed_rank(d))
++                    self.assertEqual(sa.wilcoxon_p(d), sa.wilcoxon_p(-d))
++
++    def test_without_ties_agrees_with_scipy_exact(self):
++        d = np.array([1, -2, 3, -4, 5, 6, 7, -8])
++        expected = stats.wilcoxon(d, method="exact").pvalue
++        self.assertEqual(sa.wilcoxon_p(d), expected)
++
++    def test_30_pairs_and_large_integer_counts(self):
++        for size in (30, 65):
++            # Satu arah: hanya dua konfigurasi ekstrem di antara 2**n tanda.
++            d = np.ones(size)
++            self.assertEqual(sa.wilcoxon_p(d), 2 / 2 ** size)
++
++    def test_all_zero_is_no_observed_difference_not_zero_effect(self):
++        d = np.zeros(5)
++        self.assertEqual(sa.wilcoxon_p(d), 1.0)
++        self.assertEqual(sa.sign_test_p(d), 1.0)
++        self.assertTrue(np.isnan(sa.rank_biserial(d)))
++
++    def test_invalid_diff_is_rejected(self):
++        for d in ([], [np.nan], [1, np.inf], [[1, 2]]):
++            for fn in (sa.wilcoxon_p, sa.sign_test_p, sa.rank_biserial,
++                       sa.bootstrap_ci, sa.signflip_perm_p):
++                with self.subTest(d=d, fn=fn.__name__), self.assertRaises(ValueError):
++                    fn(d)
++
++
++class PairedAnalysisTests(unittest.TestCase):
++    def test_primary_selection_and_holm_use_selected_test(self):
++        output = sa.ablation_contrasts(
++            example_runs(), "score", True, primary_test="sign",
++            primary_test_reason="Simetri tidak layak diasumsikan menurut protokol.",
++            expected_seeds=list(range(5)))
++        self.assertEqual(output.loc[0, "primary_test"], "sign_exact")
++        self.assertEqual(output.loc[1, "p_primary"], output.loc[1, "p_sign"])
++        self.assertNotEqual(output.loc[1, "p_sign"], output.loc[1, "p_wilcoxon"])
++        np.testing.assert_allclose(output["p_holm"], sa.holm(output["p_primary"].tolist()))
++        self.assertEqual(output.loc[2, "primary_test"], "signflip_exact")
++        self.assertEqual(output.loc[2, "signflip_replicates"], 32)
++
++    def test_fallback_requires_reason(self):
++        with self.assertRaisesRegex(ValueError, "Alasan"):
++            sa.ablation_contrasts(example_runs(), "score", True, primary_test="sign")
++
++    def test_pilot_bootstrap_is_unchanged_and_seed_reset_per_contrast(self):
++        output = sa.ablation_contrasts(example_runs(), "score", True)
++        d1 = np.array([1., -7, -6, 7, -2])
++        rng = np.random.default_rng(2026)
++        indices = rng.integers(0, 5, size=(10_000, 5))
++        bounds = np.quantile(d1[indices].mean(axis=1), [.025, .975])
++        np.testing.assert_allclose(output.loc[1, ["ci95_low", "ci95_high"]].to_numpy(float), bounds)
++        self.assertTrue((output["bootstrap_seed"] == 2026).all())
++        self.assertTrue((output["bootstrap_replicates"] == 10000).all())
++        self.assertEqual(output.loc[1, "p_primary"], .6875)
++
++    def test_allzero_metadata(self):
++        runs = example_runs()
++        runs["score"] = 0.0
++        out = sa.ablation_contrasts(runs, "score", True, n_boot=100)
++        self.assertTrue(out["rank_biserial"].isna().all())
++        self.assertTrue((out["rank_biserial_status"] == "undefined_all_zero").all())
++        self.assertTrue((out["n_nonzero"] == 0).all())
++        self.assertTrue((out["p_primary"] == 1).all())
++
++    def test_duplicate_or_missing_pairs_are_rejected(self):
++        runs = example_runs()
++        bad_inputs = [pd.concat([runs, runs.iloc[[0]]], ignore_index=True),
++                      runs.iloc[1:], runs.loc[runs.variant != "V3"]]
++        for bad in bad_inputs:
++            with self.subTest(rows=len(bad)), self.assertRaises(ValueError):
++                sa.ablation_contrasts(bad, "score", True, n_boot=10)
++
++    def test_missing_whole_seed_requires_expected_list(self):
++        runs = example_runs().query("seed != 4")
++        with self.assertRaisesRegex(ValueError, "Seed aktual"):
++            sa.ablation_contrasts(runs, "score", True, expected_seeds=list(range(5)), n_boot=10)
++
++    def test_multiple_datasets_and_nonfinite_are_rejected(self):
++        for column, value in (("dataset", "another"), ("score", np.nan),
++                              ("score", np.inf), ("seed", 1.25), ("variant", "V9")):
++            runs = example_runs()
++            if column == "seed":
++                runs["seed"] = runs["seed"].astype(float)
++            runs.loc[0, column] = value
++            with self.subTest(column=column, value=value), self.assertRaises(ValueError):
++                sa.ablation_contrasts(runs, "score", True, n_boot=10)
++
++    def test_holm_rejects_invalid_and_preserves_known_results(self):
++        np.testing.assert_allclose(sa.holm([.01, .04, .03]), [.03, .06, .06])
++        for bad in ([.01, np.nan, .2], [np.inf], [-.01], [1.1], []):
++            with self.subTest(bad=bad), self.assertRaises(ValueError):
++                sa.holm(bad)
++
++    def test_signflip_mc_reproducibility_and_plus_one(self):
++        d = np.arange(1., 31)
++        p = sa.signflip_perm_p(d, n_perm=1000, seed=54321)
++        self.assertEqual(p, 1 / 1001)
++        self.assertEqual(p, sa.signflip_perm_p(d, n_perm=1000, seed=54321))
++
++
++if __name__ == "__main__":
++    unittest.main()

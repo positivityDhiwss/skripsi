@@ -52,17 +52,19 @@ def classification_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, 
 
 
 class FinalEvaluator:
-    """Latih ulang KNN dengan mask terpilih, lalu uji."""
+    """Latih ulang dan ukur fit/predict untuk setiap pemanggilan evaluasi.
+
+    Mask yang berulang tetap dievaluasi ulang agar waktu final merepresentasikan
+    percobaan tersebut. Cache fitness selama pencarian merupakan mekanisme lain.
+    """
 
     def __init__(self, fd: FinalData, k: int = 5, n_jobs: int = -1):
         self.fd, self.k, self.n_jobs = fd, k, n_jobs
-        self._cache: Dict[bytes, Dict[str, float]] = {}
 
     def evaluate(self, mask: np.ndarray) -> Dict[str, float]:
-        key = np.packbits(mask.astype(np.uint8)).tobytes()
-        if key in self._cache:
-            return dict(self._cache[key])
         cols = self.fd.prep.columns_for(mask)
+        if cols.size == 0:
+            raise ValueError("Evaluasi akhir memerlukan sedikitnya satu fitur.")
         clf = make_knn(self.k, self.n_jobs)
         t0 = time.perf_counter()
         clf.fit(self.fd.X_tr[:, cols], self.fd.y_tr)
@@ -72,5 +74,4 @@ class FinalEvaluator:
         out = classification_metrics(self.fd.y_te, y_pred)
         out["final_fit_s"] = t1 - t0
         out["final_predict_s"] = t2 - t1
-        self._cache[key] = out
         return dict(out)

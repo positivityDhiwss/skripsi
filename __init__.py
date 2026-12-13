@@ -2,4 +2,4 @@ import os
 
 os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 4))
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

@@ -1,8 +1,9 @@
 """Menjalankan eksperimen ablasi LF x LS.
 
-  py -3.10 -m ablation_bhoa.run_pilot --dataset both --quick
-  py -3.10 -m ablation_bhoa.run_pilot --dataset both --seeds 30 ^
+  python -m ablation_bhoa.run_pilot --profile quick --dataset both
+  python -m ablation_bhoa.run_pilot --profile main --dataset both ^
       --cicids CICIDS2017_main_dev.csv --cicids-test CICIDS2017_main_test.csv ^
+      --cicids-manifest CICIDS2017_main_test_manifest.json ^
       --out results/main_ablation
 
 Hasil per dataset disimpan di <out>/<dataset>/.
@@ -10,9 +11,13 @@ Hasil per dataset disimpan di <out>/<dataset>/.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.metadata
 import json
 import os
 import platform
+from pathlib import Path
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -30,57 +35,155 @@ from .stats_analysis import ablation_contrasts, summarize_variants
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def parse_args():
+PROFILES = {
+    "main": dict(seeds=30, budget=1500, final_train_size=20000,
+                 hoa_mode="matlab", lf_scale=0.05, n_boot=10000, no_dedup_unsw=False),
+    "pilot": dict(seeds=5, budget=600, final_train_size=5000,
+                  hoa_mode="text", lf_scale=1.0, n_boot=10000, no_dedup_unsw=True),
+    "quick": dict(seeds=2, budget=300, final_train_size=5000,
+                  hoa_mode="matlab", lf_scale=0.05, n_boot=2000, no_dedup_unsw=False),
+}
+COMMON_DEFAULTS = dict(pop=20, search_size=2000, val_ratio=0.30, alpha=0.99,
+                       k=5, threads=4, decay="exponential", ls_trials=1,
+                       x_bound=4.0, v_init=0.5, g0=1.5)
+
+
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Studi ablasi Lévy Flight pada BHOA (NIDS)")
+    ap.add_argument("--profile", choices=["main", "pilot", "quick", "custom"],
+                    help="main: protokol utama; pilot: parameter historis; quick: uji cepat")
     ap.add_argument("--dataset", choices=["unsw", "cicids", "both"], default="both")
-    ap.add_argument("--seeds", type=int, default=5, help="jumlah blok seed (pilot=5, utama=30)")
+    ap.add_argument("--seeds", type=int, help="jumlah blok seed (pilot=5, utama=30)")
     ap.add_argument("--seed-base", type=int, default=1000)
-    ap.add_argument("--budget", type=int, default=1500, help="permintaan fitness per run (terkunci=1500)")
+    ap.add_argument("--budget", type=int, help="permintaan fitness per run (utama=1500)")
     ap.add_argument("--pop", type=int, default=20)
     ap.add_argument("--search-size", type=int, default=2000, help="ukuran subsampel pencarian (terkunci=2000)")
     ap.add_argument("--val-ratio", type=float, default=0.30)
-    ap.add_argument("--final-train-size", type=int, default=20000,
+    ap.add_argument("--final-train-size", type=int,
                     help="ukuran data latih akhir (terkunci=20000; 0 = seluruh data pengembangan)")
     ap.add_argument("--alpha", type=float, default=0.99)
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--threads", type=int, default=4, help="batas thread BLAS/OpenMP (sama utk semua varian)")
     ap.add_argument("--no-cache", action="store_true")
-    ap.add_argument("--hoa-mode", choices=["matlab", "text"], default="matlab",
-                    help="formulasi HOA: 'matlab' (terkunci Lampiran MATLAB) atau 'text' (pilot legacy)")
+    ap.add_argument("--hoa-mode", choices=["matlab", "text"],
+                    help="'matlab': alias adaptasi operasional utama; 'text': formulasi pilot")
     ap.add_argument("--decay", choices=["exponential", "linear"], default="exponential")
-    ap.add_argument("--lf-scale", type=float, default=0.05, help="skala langkah LF (terkunci=0.05)")
+    ap.add_argument("--lf-scale", type=float, help="skala langkah LF (utama=0.05)")
     ap.add_argument("--ls-trials", type=int, default=1)
     ap.add_argument("--x-bound", type=float, default=4.0, help="batas posisi kontinu [-x, x]")
     ap.add_argument("--v-init", type=float, default=0.5, help="batas kecepatan awal U(-v, v) utk mode matlab")
     ap.add_argument("--g0", type=float, default=1.5, help="koefisien grazing awal")
-    ap.add_argument("--no-dedup-unsw", action="store_true",
+    ap.add_argument("--no-dedup-unsw", action="store_true", default=None,
                     help="nonaktifkan deduplikasi data pengembangan UNSW-NB15 (hanya utk reproduksi pilot)")
-    ap.add_argument("--n-boot", type=int, default=10000)
+    ap.add_argument("--n-boot", type=int)
+    ap.add_argument("--analysis-seed", type=int, default=2026)
+    ap.add_argument("--permutation-seed", type=int, default=54321)
+    ap.add_argument("--n-perm", type=int, default=100000)
+    ap.add_argument("--primary-test", choices=["wilcoxon", "sign"], default="wilcoxon")
+    ap.add_argument("--primary-test-reason", default=None,
+                    help="alasan metode efek sederhana; wajib untuk uji tanda dan ditetapkan sebelum membaca nilai-p")
     ap.add_argument("--quick", action="store_true",
                     help="smoke test: 2 seed, anggaran 300, subsampel 2.000, latih akhir 5.000")
     ap.add_argument("--unsw-train", default=os.path.join(ROOT, "UNSW_NB15_training-set.csv"))
     ap.add_argument("--unsw-test", default=os.path.join(ROOT, "UNSW_NB15_testing-set.csv"))
-    ap.add_argument("--cicids", default=os.path.join(ROOT, "CICIDS2017_clean_5pct.csv"),
+    ap.add_argument("--cicids", default=None,
                     help="berkas CIC-IDS2017 tunggal (pilot) atau dev_csv (bila --cicids-test diisi)")
     ap.add_argument("--cicids-test", default=None,
                     help="opsional: berkas uji CIC-IDS2017 saling lepas (disjoint) utk eksperimen utama")
-    ap.add_argument("--out", default=os.path.join(ROOT, "results", "main_ablation"))
-    a = ap.parse_args()
+    ap.add_argument("--cicids-manifest", default=None,
+                    help="manifest builder yang cocok dengan dev/test; wajib pada profil main CIC")
+    ap.add_argument("--out", default=None, help="direktori baru untuk hasil; keluaran lama tidak ditimpa")
+    a = ap.parse_args(argv)
     if a.quick:
-        a.seeds, a.budget, a.search_size, a.final_train_size = 2, 300, 2000, 5000
-        a.n_boot = 2000
+        if a.profile not in (None, "quick"):
+            ap.error("--quick tidak dapat digabungkan dengan profil lain")
+        a.profile = "quick"
+    if a.profile is None:
+        ap.error("pilih --profile main, pilot, quick, atau custom secara eksplisit")
+    defaults = PROFILES.get(a.profile, PROFILES["main"])
+    for key, value in defaults.items():
+        if getattr(a, key) is None:
+            setattr(a, key, value)
+    locked = {**COMMON_DEFAULTS, **defaults}
+    if a.profile != "custom":
+        wrong = [key for key, value in locked.items() if getattr(a, key) != value]
+        if a.no_cache:
+            wrong.append("no_cache")
+        if wrong:
+            ap.error(f"parameter tidak sesuai profil {a.profile}: {', '.join(wrong)}; gunakan --profile custom untuk percobaan lain")
+    if a.profile == "main":
+        if (a.analysis_seed, a.permutation_seed, a.n_perm) != (2026, 54321, 100000):
+            ap.error("profil main memakai seed bootstrap 2026, seed permutasi 54321, dan 100000 pengacakan")
+        if a.dataset in ("cicids", "both") and not all((a.cicids, a.cicids_test, a.cicids_manifest)):
+            ap.error("profil main CIC memerlukan --cicids, --cicids-test, dan --cicids-manifest dari builder")
+    if a.profile == "pilot" and (a.cicids_test or a.cicids_manifest):
+        ap.error("profil pilot memakai CSV pilot tunggal, bukan partisi utama")
+    if a.primary_test == "sign" and not (a.primary_test_reason or "").strip():
+        ap.error("--primary-test sign memerlukan --primary-test-reason")
+    if not (a.primary_test_reason or "").strip():
+        a.primary_test_reason = "Wilcoxon sesuai rencana; kelayakan asumsi simetri ditinjau sebelum penafsiran."
+    for key in ("seeds", "budget", "pop", "search_size", "k", "threads", "n_boot", "n_perm"):
+        if getattr(a, key) <= 0:
+            ap.error(f"{key} harus positif")
+    if a.budget < a.pop or a.pop < 4:
+        ap.error("budget harus sekurangnya pop dan pop sekurangnya 4")
+    if not 0 < a.val_ratio < 1 or not 0 <= a.alpha <= 1:
+        ap.error("val-ratio harus di (0,1) dan alpha di [0,1]")
+    if a.seed_base < 0 or a.analysis_seed < 0 or a.permutation_seed < 0:
+        ap.error("seed tidak boleh negatif")
+    if a.final_train_size < 0 or a.ls_trials < 0:
+        ap.error("final-train-size dan ls-trials tidak boleh negatif")
+    if not all(np.isfinite(getattr(a, key)) for key in ("lf_scale", "x_bound", "v_init", "g0")):
+        ap.error("parameter kontinu harus finite")
+    if a.x_bound <= 0 or min(a.lf_scale, a.v_init, a.g0) < 0:
+        ap.error("x-bound harus positif; lf-scale, v-init, dan g0 tidak boleh negatif")
+    a.cicids = a.cicids or os.path.join(ROOT, "CICIDS2017_clean_5pct.csv")
+    a.out = a.out or os.path.join(ROOT, "results", a.profile)
     return a
 
 
 def environment_info(threads: int) -> dict:
     import scipy, sklearn
     return {
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
         "python": sys.version.split()[0], "platform": platform.platform(),
         "processor": platform.processor(), "cpu_count": os.cpu_count(), "threads": threads,
         "numpy": np.__version__, "pandas": pd.__version__, "scipy": scipy.__version__,
         "sklearn": sklearn.__version__, "ablation_bhoa": __version__,
+        "dependencies": {pkg: importlib.metadata.version(pkg) for pkg in
+                         ("numpy", "pandas", "scipy", "scikit-learn", "matplotlib", "threadpoolctl", "joblib")},
     }
+
+
+def code_identity() -> dict:
+    """Identitas sumber tetap tersedia jika kode dijalankan tanpa direktori Git."""
+    root = Path(__file__).resolve().parent
+    identity = {"git_commit": None, "git_dirty": None, "source_sha256": {}}
+    for path in sorted(root.iterdir()):
+        if path.is_file() and (path.suffix in (".py", ".md") or path.name == "requirements.txt"):
+            identity["source_sha256"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    try:
+        identity["git_commit"] = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+        identity["git_dirty"] = bool(subprocess.check_output(
+            ["git", "-C", str(root), "status", "--porcelain"], text=True, stderr=subprocess.DEVNULL).strip())
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return identity
+
+
+def write_json_atomic(path, content):
+    path = Path(path)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(content, indent=2, default=str, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def write_csv_atomic(frame, path):
+    path = Path(path)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    frame.to_csv(temporary, index=False)
+    temporary.replace(path)
 
 
 def balanced_order(seed_index: int) -> list:
@@ -90,30 +193,48 @@ def balanced_order(seed_index: int) -> list:
     return base[s:] + base[:s]
 
 
-def _save_stats(runs: pd.DataFrame, n_boot: int, out_dir: str, suffix: str = ""):
+def _save_stats(runs: pd.DataFrame, args, out_dir: str, suffix: str = ""):
     metrics = ["fitness", "macro_f1", "n_selected", "reduction", "recall_attack", "fpr",
                "balanced_accuracy", "accuracy", "search_wall_s"]
-    summarize_variants(runs, metrics).to_csv(os.path.join(out_dir, f"summary_variants{suffix}.csv"))
     contrasts = []
     for metric, hib in (("fitness", False), ("macro_f1", True), ("n_selected", False),
                         ("search_wall_s", False)):
-        c = ablation_contrasts(runs, metric, higher_is_better=hib, n_boot=n_boot)
+        c = ablation_contrasts(
+            runs, metric, higher_is_better=hib, n_boot=args.n_boot, seed=args.analysis_seed,
+            expected_seeds=list(range(args.seed_base, args.seed_base + args.seeds)),
+            primary_test=args.primary_test, primary_test_reason=args.primary_test_reason,
+            n_perm=args.n_perm, permutation_seed=args.permutation_seed)
         c["role"] = "primer (konfirmatori)" if metric == "fitness" else "pendukung (eksploratif)"
         contrasts.append(c)
     contrasts_df = pd.concat(contrasts, ignore_index=True)
+    if not np.isfinite(runs[metrics].to_numpy(dtype=float)).all():
+        raise ValueError("metrik ringkasan harus finite")
+    summarize_variants(runs, metrics).to_csv(os.path.join(out_dir, f"summary_variants{suffix}.csv"))
     contrasts_df.to_csv(os.path.join(out_dir, f"contrasts{suffix}.csv"), index=False)
     return contrasts_df
 
 
 def run_dataset(name: str, bundle, args, out_dir: str):
+    if os.path.isdir(out_dir) and any(Path(out_dir).iterdir()):
+        raise FileExistsError(f"Direktori hasil sudah berisi berkas: {out_dir}; pilih --out baru")
     os.makedirs(out_dir, exist_ok=True)
     bundle = drop_constant_features(bundle)
     d = len(bundle.features)
+    if d == 0:
+        raise ValueError("Tidak ada fitur kandidat setelah pembersihan.")
+    if args.profile == "main" and len(bundle.dev) < max(args.search_size, args.final_train_size):
+        raise ValueError("Data pengembangan terlalu kecil untuk pencarian 2.000 dan latih akhir 20.000 pada profil main")
     print(f"\n{'=' * 72}\n DATASET {bundle.name}: dev={len(bundle.dev):,} | test={len(bundle.test):,} "
           f"| fitur kandidat d={d}\n{'=' * 72}")
 
     sd = make_search_data(bundle, args.search_size, args.val_ratio, seed=args.seed_base)
     fd = make_final_data(bundle, args.final_train_size or None, seed=args.seed_base)
+    if min(len(sd.y_tr), len(fd.y_tr)) < args.k:
+        raise ValueError("Data latih harus memuat sekurangnya k tetangga")
+    for label, values in (("search-train", sd.y_tr), ("search-val", sd.y_val),
+                          ("final-train", fd.y_tr), ("test", fd.y_te)):
+        if set(np.unique(values)) != {0, 1}:
+            raise ValueError(f"{label} harus memuat kelas normal dan serangan")
     print(f" search-train={sd.X_tr.shape} search-val={sd.X_val.shape} | "
           f"final-train={fd.X_tr.shape} test={fd.X_te.shape}")
     print(f" proporsi serangan: search-train={sd.y_tr.mean():.3f} test={fd.y_te.mean():.3f}")
@@ -141,6 +262,25 @@ def run_dataset(name: str, bundle, args, out_dir: str):
         i_delta=0.0 if args.hoa_mode == "matlab" else 0.3,
     )
 
+    seeds = list(range(args.seed_base, args.seed_base + args.seeds))
+    cfg = {"status": "running", "completed_runs": 0, "expected_runs": 4 * len(seeds),
+           "args": vars(args), "params": params.to_dict(), "dataset_info": bundle.info,
+           "candidate_features": bundle.features, "seeds": seeds,
+           "n_columns_search": sd.prep.n_columns, "n_columns_final": fd.prep.n_columns,
+           "actual_sizes": {"search_train": len(sd.y_tr), "search_validation": len(sd.y_val),
+                            "final_train": len(fd.y_tr), "test": len(fd.y_te)},
+           "final_evaluation": "fresh_fit_predict_per_run", "code": code_identity(),
+           "analysis": {"bootstrap_replicates": args.n_boot, "bootstrap_seed": args.analysis_seed,
+                        "bootstrap_rng_reset_per_contrast": True,
+                        "simple_effect_test": args.primary_test, "selection_reason": args.primary_test_reason,
+                        "interaction_test": "sign_flip", "permutations": args.n_perm,
+                        "permutation_seed": args.permutation_seed, "holm_family_per_dataset": 3},
+           "env": environment_info(args.threads)}
+    config_path = os.path.join(out_dir, "run_config.json")
+    write_json_atomic(config_path, cfg)
+    checkpoint_dir = Path(out_dir) / "checkpoints"
+    checkpoint_dir.mkdir()
+
     # baseline semua fitur
     full = np.ones(d, dtype=np.uint8)
     base = final_eval.evaluate(full)
@@ -158,7 +298,6 @@ def run_dataset(name: str, bundle, args, out_dir: str):
 
     rows, rows_dedup, conv, diags, freq = [], [], [], [], []
     init_x_check, init_v_check = {}, {}
-    seeds = [args.seed_base + i for i in range(args.seeds)]
     for si, seed in enumerate(seeds):
         for v in balanced_order(si):
             res = run_variant(v, d, fitness_fn, args.budget, params, seed,
@@ -167,6 +306,10 @@ def run_dataset(name: str, bundle, args, out_dir: str):
             init_v_check.setdefault(seed, res["initial_velocity"])
             assert np.array_equal(init_x_check[seed], res["initial_population"]), "populasi awal berbeda!"
             assert np.array_equal(init_v_check[seed], res["initial_velocity"]), "kecepatan awal berbeda!"
+            if res["requests"] != args.budget or res["evals"] + res["cache_hits"] != args.budget:
+                raise RuntimeError(f"Anggaran tidak konsisten pada {seed}/{v}")
+            if len(res["trace"]) != args.budget or not np.isfinite(res["best_fitness"]):
+                raise RuntimeError(f"Jejak atau fitness tidak sah pada {seed}/{v}")
 
             ev = final_eval.evaluate(res["best_mask"])
             common_row = {
@@ -190,6 +333,13 @@ def run_dataset(name: str, bundle, args, out_dir: str):
             dg = pd.DataFrame(res["diag"]); dg["variant"], dg["seed"] = v, seed
             diags.append(dg)
             freq.append(res["best_mask"])
+            write_csv_atomic(pd.DataFrame(rows), os.path.join(out_dir, "runs.partial.csv"))
+            if rows_dedup:
+                write_csv_atomic(pd.DataFrame(rows_dedup), os.path.join(out_dir, "runs_test_dedup.partial.csv"))
+            write_csv_atomic(conv[-1], checkpoint_dir / f"seed_{seed}_{v}_convergence.csv")
+            write_csv_atomic(dg, checkpoint_dir / f"seed_{seed}_{v}_diagnostics.csv")
+            cfg["completed_runs"] = len(rows)
+            write_json_atomic(config_path, cfg)
             last_fb = res["diag"][-1]["frac_at_bound"] if res["diag"] else float("nan")
             print(f"  seed={seed} {v:<2} ({VARIANT_NAMES[v]:<15}) fit={res['best_fitness']:.5f} "
                   f"|b|={res['n_selected']:>2}/{d} macroF1={ev['macro_f1']:.4f} "
@@ -208,21 +358,18 @@ def run_dataset(name: str, bundle, args, out_dir: str):
     fr["variant"] = runs["variant"].values
     fr.groupby("variant").mean().T.to_csv(os.path.join(out_dir, "feature_frequency.csv"))
 
-    contrasts = _save_stats(runs, args.n_boot, out_dir, suffix="")
+    contrasts = _save_stats(runs, args, out_dir, suffix="")
 
     if dedup_eval is not None and rows_dedup:
         runs_dd = pd.DataFrame(rows_dedup)
         runs_dd.to_csv(os.path.join(out_dir, "runs_test_dedup.csv"), index=False)
-        _save_stats(runs_dd, args.n_boot, out_dir, suffix="_test_dedup")
+        _save_stats(runs_dd, args, out_dir, suffix="_test_dedup")
 
     make_plots(runs, conv_df, base, bundle.name, out_dir)
 
-    cfg = {"args": vars(args), "params": params.to_dict(), "dataset_info": bundle.info,
-           "candidate_features": bundle.features, "seeds": seeds,
-           "n_columns_search": sd.prep.n_columns, "n_columns_final": fd.prep.n_columns,
-           "env": environment_info(args.threads)}
-    with open(os.path.join(out_dir, "run_config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh, indent=2, default=str)
+    cfg["status"] = "complete"
+    cfg["completed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    write_json_atomic(config_path, cfg)
 
     print_summary(runs, contrasts, base, bundle.name)
     return runs, contrasts
@@ -295,14 +442,30 @@ def main():
     from threadpoolctl import threadpool_limits
     with threadpool_limits(limits=args.threads):
         t0 = time.time()
+        bundles = []
         if args.dataset in ("unsw", "both"):
             unsw_bundle = load_unsw(args.unsw_train, args.unsw_test,
                                     dedup_dev=not args.no_dedup_unsw)
-            run_dataset("unsw", unsw_bundle, args, os.path.join(args.out, "UNSW-NB15"))
+            bundles.append(("unsw", unsw_bundle, "UNSW-NB15"))
         if args.dataset in ("cicids", "both"):
             cicids_bundle = load_cicids(args.cicids, split_seed=2026,
-                                        test_csv=args.cicids_test)
-            run_dataset("cicids", cicids_bundle, args, os.path.join(args.out, "CIC-IDS2017"))
+                                        test_csv=args.cicids_test, manifest_path=args.cicids_manifest)
+            if args.profile == "main":
+                manifest = cicids_bundle.info["partition_manifest"]
+                selection = manifest["selection"]
+                if (selection["target_total_rows"] != 126039 or selection["seed"] != 202601
+                        or selection["target_dev_rows"] != 88227
+                        or selection["target_test_rows"] != 37812
+                        or manifest["seed"] != 202601 or manifest["split"]["seed"] != 202601):
+                    raise ValueError("Profil main memerlukan target CIC 126.039 dan seed subsampling/SGKF 202601")
+            bundles.append(("cicids", cicids_bundle, "CIC-IDS2017"))
+        # Seluruh berkas dimuat dan identitas partisi diperiksa sebelum pencarian.
+        for _, _, folder in bundles:
+            target = Path(args.out) / folder
+            if target.is_dir() and any(target.iterdir()):
+                raise FileExistsError(f"Direktori hasil tidak kosong: {target}; pilih --out baru")
+        for name, bundle, folder in bundles:
+            run_dataset(name, bundle, args, os.path.join(args.out, folder))
         print(f"\nSelesai dalam {(time.time() - t0) / 60:.1f} menit. Hasil: {args.out}")
 
 

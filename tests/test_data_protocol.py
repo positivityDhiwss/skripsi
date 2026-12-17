@@ -158,6 +158,26 @@ class DataProtocolTests(unittest.TestCase):
         self.assertEqual(overlap["n_conflicting_label_overlap_groups"], 1)
         self.assertEqual(b.info["feature_overlap_dev_test_dedup"]["n_overlap_rows_test"], 1)
 
+        self.assertEqual(b.test_no_overlap["x"].tolist(), [4])
+        self.assertEqual(b.info["feature_overlap_dev_test_no_overlap"]["n_overlap_groups"], 0)
+
+    def test_unsw_excludes_all_dev_vectors_without_deduplicating_survivors(self):
+        tr = pd.DataFrame({"id": [1, 2, 3], "x": [0, 0, 2], "proto": ["tcp"] * 3,
+                           "attack_cat": ["A", "B", "C"], "label": [1, 1, 0]})
+        te = pd.DataFrame({"id": [4, 5, 6, 7, 8], "x": [-0.0, 2.0, 0.0, 7.0, 7.0],
+                           "proto": ["tcp", "tcp", "udp", "tcp", "tcp"],
+                           "attack_cat": ["D"] * 5, "label": [0, 1, 0, 1, 1]})
+        paths = [str(self.root / n) for n in ("dev.csv", "test.csv")]
+        for df, path in zip((tr, te), paths):
+            df.to_csv(path, index=False)
+        for dedup in (False, True):
+            b = data.load_unsw(*paths, dedup_dev=dedup)
+            self.assertEqual(b.info["raw_duplicates_dev"], 0)
+            self.assertEqual(b.info["n_duplicates_dev"], 1)
+            self.assertEqual((len(b.test), len(b.test_dedup)), (5, 4))
+            self.assertEqual(b.info["test_no_overlap"]["excluded_rows"], 2)
+            pd.testing.assert_frame_equal(b.test_no_overlap, b.test.iloc[2:].reset_index(drop=True))
+
     def test_final_evaluation_refits_and_retains_fresh_timings(self):
         frame = pd.DataFrame({"x": [0, 1, 2, 3], "y": [0, 0, 1, 1]})
         prep = data.GroupedPreprocessor(["x"], []).fit(frame)

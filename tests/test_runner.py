@@ -31,6 +31,7 @@ class ProfileTests(unittest.TestCase):
         self.reject(["--profile", "main", "--cicids", "dev.csv", "--cicids-test", "test.csv"])
 
     def test_main_has_locked_settings_and_distinct_inputs(self):
+        self.reject(["--profile", "main", "--dataset", "unsw", "--seed-base", "999"])
         a = runner.parse_args(["--profile", "main", "--cicids", "dev.csv", "--cicids-test",
                                "test.csv", "--cicids-manifest", "manifest.json"])
         self.assertEqual((a.seeds, a.budget, a.final_train_size, a.hoa_mode, a.lf_scale),
@@ -95,6 +96,38 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(len(pd.read_csv(Path(td) / "runs.partial.csv")), 8)
             self.assertEqual(len(list((Path(td) / "checkpoints").glob("*_convergence.csv"))), 8)
             self.assertEqual(len(list((Path(td) / "checkpoints").glob("*_diagnostics.csv"))), 8)
+
+    def test_three_unsw_evaluations_share_each_search(self):
+        fixture = synthetic_bundle()
+        with tempfile.TemporaryDirectory() as td, threadpool_limits(limits=1), \
+                contextlib.redirect_stdout(io.StringIO()), patch.object(runner, "make_plots"), \
+                patch.object(runner, "run_variant", wraps=runner.run_variant) as search:
+            folder = Path(td)
+            tr = fixture.dev.rename(columns={"y": "label"})
+            te = pd.concat([tr.iloc[:2], fixture.test.rename(columns={"y": "label"}),
+                            fixture.test.iloc[:3].rename(columns={"y": "label"})])
+            paths = [str(folder / n) for n in ("train.csv", "test.csv")]
+            for frame, path in zip((tr, te), paths):
+                frame.to_csv(path, index=False)
+            out = folder / "results"
+            bundle = data.load_unsw(*paths)
+            runs, _ = runner.run_dataset("unsw", bundle, small_args(), str(out))
+            self.assertEqual(search.call_count, 8)
+            cfg = json.loads((out / "run_config.json").read_text())
+            self.assertEqual(cfg["status"], "complete")
+            self.assertEqual(cfg["dataset_info"]["feature_overlap_dev_test"]["n_overlap_rows_test"], 2)
+            for key, count in [("test_dedup", 42), ("test_no_overlap", 43)]:
+                self.assertEqual(cfg["actual_sizes"][key], count)
+                for prefix in ("baseline", "runs", "summary_variants", "contrasts"):
+                    self.assertTrue((out / f"{prefix}_{key}.csv").exists())
+                df = pd.read_csv(out / f"runs_{key}.csv", dtype={"mask": str})
+                self.assertTrue((df[["tn", "tp", "fn", "fp"]].sum(axis=1) == count).all())
+                for col in ("seed", "variant", "mask", "requests"):
+                    np.testing.assert_array_equal(df[col], runs[col])
+                np.testing.assert_allclose(df["fitness"], runs["fitness"])
+                self.assertEqual(len(pd.read_csv(out / f"runs_{key}.partial.csv")), 8)
+                self.assertEqual(set(pd.read_csv(out / f"contrasts_{key}.csv")["role"]),
+                                 {"pendukung (eksploratif)"})
 
     def test_interruption_keeps_first_completed_run_and_not_complete_status(self):
         original = runner.run_variant

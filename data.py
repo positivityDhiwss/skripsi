@@ -4,7 +4,7 @@ Satu bit seleksi mewakili satu fitur asli (termasuk semua kolom one-hot-nya).
 Imputasi, one-hot, dan Min-Max hanya di-fit pada data latih.
 
 UNSW-NB15: data pengembangan dideduplikasi; data uji dilaporkan utuh dan
-versi dedup (test_dedup).
+versi dedup internal serta versi tanpa irisan dengan seluruh dev.
 CIC-IDS2017: pakai berkas uji terpisah, atau satu berkas yang dibagi 70:30.
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ def feature_overlap_audit(dev: pd.DataFrame, test: pd.DataFrame,
         "n_overlap_rows_dev": int(in_dev.sum()),
         "n_overlap_rows_test": int(in_test.sum()),
         "n_conflicting_label_overlap_groups": conflicts,
-        "policy": "report_only_keep_full_test_and_internal_test_dedup",
+        "policy": "keep_full_test_and_report_separate_sensitivity_sets",
     }
 
 
@@ -145,6 +145,8 @@ class DatasetBundle:
     info: Dict = field(default_factory=dict)
     test_dedup: Optional[pd.DataFrame] = None   # sensitivitas uji terdeduplikasi (UNSW-NB15)
 
+    test_no_overlap: Optional[pd.DataFrame] = None
+
     @property
     def features(self) -> List[str]:
         return self.numeric + self.categorical
@@ -155,6 +157,8 @@ def load_unsw(train_csv: str, test_csv: str, dedup_dev: bool = True) -> DatasetB
     te = pd.read_csv(test_csv, float_precision="round_trip")
     info = {"files": {train_csv: sha256_file(train_csv), test_csv: sha256_file(test_csv)},
             "raw_rows_dev": len(tr), "raw_rows_test": len(te)}
+    info["raw_duplicates_dev"] = int(tr.duplicated().sum())
+    info["raw_duplicates_test"] = int(te.duplicated().sum())
     drop = [c for c in ("id", "attack_cat") if c in tr.columns]
     info["dropped_columns"] = drop
     for df in (tr, te):
@@ -183,7 +187,25 @@ def load_unsw(train_csv: str, test_csv: str, dedup_dev: bool = True) -> DatasetB
     info["feature_overlap_dev_test"] = feature_overlap_audit(tr, te, num + cat)
     info["feature_overlap_dev_test_dedup"] = feature_overlap_audit(tr, te_dedup, num + cat)
 
-    return DatasetBundle("UNSW-NB15", tr, te, num, cat, info, test_dedup=te_dedup)
+    # Bandingkan fitur asli sebelum penghapusan konstanta, subsampling, dan
+    # encoding. Label tidak menentukan keanggotaan, duplikat internal tetap ada.
+    features = num + cat
+    keep = ~np.isin(feature_hashes(te, features), feature_hashes(tr, features))
+    unseen = te.loc[keep].reset_index(drop=True)
+    audit = feature_overlap_audit(tr, unseen, features)
+    if audit["n_overlap_groups"] or len(unseen) + info["feature_overlap_dev_test"]["n_overlap_rows_test"] != len(te):
+        raise RuntimeError("Partisi test_no_overlap tidak konsisten dengan audit UNSW.")
+    info["feature_overlap_dev_test_no_overlap"] = audit
+    info["rows_test_no_overlap"] = len(unseen)
+    info["test_no_overlap"] = {
+        "reference": "entire_development_set_before_subsampling",
+        "internal_duplicates_retained": True,
+        "excluded_rows": int((~keep).sum()),
+        "class_counts": {str(k): int(v) for k, v in unseen["y"].value_counts().items()},
+        "row_indices_sha256": hashlib.sha256(np.flatnonzero(keep).astype("<i8").tobytes()).hexdigest(),
+    }
+    return DatasetBundle("UNSW-NB15", tr, te, num, cat, info, test_dedup=te_dedup,
+                         test_no_overlap=unseen)
 
 
 def _clean_cicids_df(csv_path: str, label_col: str = "Label", benign: str = "BENIGN"):
@@ -375,6 +397,9 @@ class FinalData:
 def make_final_data(b: DatasetBundle, n_final_train: Optional[int], seed: int,
                     test_df: Optional[pd.DataFrame] = None) -> FinalData:
     tr = stratified_subsample(b.dev, n_final_train, seed + 7)
+    if b.test_no_overlap is not None and test_df is None:
+        features = b.info["feature_overlap_dev_test"]["feature_columns"]
+        b.info["feature_overlap_final_train_test"] = feature_overlap_audit(tr, b.test, features)
     te = b.test if test_df is None else test_df
     prep = GroupedPreprocessor(b.numeric, b.categorical).fit(tr)
     return FinalData(prep.transform(tr), tr["y"].to_numpy(), prep.transform(te),

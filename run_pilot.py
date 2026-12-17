@@ -27,7 +27,7 @@ import pandas as pd
 
 from . import __version__
 from .bhoa import VARIANT_NAMES, BHOAParams, run_variant
-from .data import (drop_constant_features, load_cicids, load_unsw, make_final_data,
+from .data import (FinalData, drop_constant_features, load_cicids, load_unsw, make_final_data,
                    make_search_data)
 from .evaluation import FinalEvaluator, make_fitness
 from .stats_analysis import ablation_contrasts, summarize_variants
@@ -112,6 +112,8 @@ def parse_args(argv=None):
         if wrong:
             ap.error(f"parameter tidak sesuai profil {a.profile}: {', '.join(wrong)}; gunakan --profile custom untuk percobaan lain")
     if a.profile == "main":
+        if a.seed_base != 1000:
+            ap.error("profil main menggunakan seed 1000–1029")
         if (a.analysis_seed, a.permutation_seed, a.n_perm) != (2026, 54321, 100000):
             ap.error("profil main memakai seed bootstrap 2026, seed permutasi 54321, dan 100000 pengacakan")
         if a.dataset in ("cicids", "both") and not all((a.cicids, a.cicids_test, a.cicids_manifest)):
@@ -195,7 +197,8 @@ def balanced_order(seed_index: int) -> list:
 
 def _save_stats(runs: pd.DataFrame, args, out_dir: str, suffix: str = ""):
     metrics = ["fitness", "macro_f1", "n_selected", "reduction", "recall_attack", "fpr",
-               "balanced_accuracy", "accuracy", "search_wall_s"]
+               "balanced_accuracy", "accuracy", "precision_attack", "f1_attack",
+               "search_wall_s", "search_cpu_s", "final_fit_s", "final_predict_s"]
     contrasts = []
     for metric, hib in (("fitness", False), ("macro_f1", True), ("n_selected", False),
                         ("search_wall_s", False)):
@@ -204,7 +207,8 @@ def _save_stats(runs: pd.DataFrame, args, out_dir: str, suffix: str = ""):
             expected_seeds=list(range(args.seed_base, args.seed_base + args.seeds)),
             primary_test=args.primary_test, primary_test_reason=args.primary_test_reason,
             n_perm=args.n_perm, permutation_seed=args.permutation_seed)
-        c["role"] = "primer (konfirmatori)" if metric == "fitness" else "pendukung (eksploratif)"
+        c["role"] = "primer (konfirmatori)" if metric == "fitness" and not suffix else "pendukung (eksploratif)"
+        c["evaluation_set"] = suffix.lstrip("_") or "test"
         contrasts.append(c)
     contrasts_df = pd.concat(contrasts, ignore_index=True)
     if not np.isfinite(runs[metrics].to_numpy(dtype=float)).all():
@@ -242,13 +246,18 @@ def run_dataset(name: str, bundle, args, out_dir: str):
     fitness_fn = make_fitness(sd, alpha=args.alpha, k=args.k)
     final_eval = FinalEvaluator(fd, k=args.k)
 
-    dedup_eval = None
-    if bundle.test_dedup is not None:
-        fd_dedup = make_final_data(bundle, args.final_train_size or None,
-                                   seed=args.seed_base, test_df=bundle.test_dedup)
-        dedup_eval = FinalEvaluator(fd_dedup, k=args.k)
-        print(f" sensitivitas test_dedup={fd_dedup.X_te.shape} "
-              f"(serangan={fd_dedup.y_te.mean():.3f})")
+    # Satu sampel latih dan satu transformasi terlatih untuk semua set uji.
+    sensitivity = {}
+    for key, frame in (("test_dedup", bundle.test_dedup),
+                       ("test_no_overlap", bundle.test_no_overlap)):
+        if frame is None:
+            continue
+        if set(frame["y"].unique()) != {0, 1}:
+            raise ValueError(f"{key} harus memuat kelas normal dan serangan")
+        subset = FinalData(fd.X_tr, fd.y_tr, fd.prep.transform(frame),
+                           frame["y"].to_numpy(), fd.prep)
+        sensitivity[key] = FinalEvaluator(subset, k=args.k)
+        print(f" sensitivitas {key}={subset.X_te.shape} (serangan={subset.y_te.mean():.3f})")
 
     params = BHOAParams(
         pop_size=args.pop,
@@ -268,7 +277,8 @@ def run_dataset(name: str, bundle, args, out_dir: str):
            "candidate_features": bundle.features, "seeds": seeds,
            "n_columns_search": sd.prep.n_columns, "n_columns_final": fd.prep.n_columns,
            "actual_sizes": {"search_train": len(sd.y_tr), "search_validation": len(sd.y_val),
-                            "final_train": len(fd.y_tr), "test": len(fd.y_te)},
+                            "final_train": len(fd.y_tr), "test": len(fd.y_te),
+                            **{key: len(e.fd.y_te) for key, e in sensitivity.items()}},
            "final_evaluation": "fresh_fit_predict_per_run", "code": code_identity(),
            "analysis": {"bootstrap_replicates": args.n_boot, "bootstrap_seed": args.analysis_seed,
                         "bootstrap_rng_reset_per_contrast": True,
@@ -289,14 +299,15 @@ def run_dataset(name: str, bundle, args, out_dir: str):
     print(f" Baseline ALL: macroF1={base['macro_f1']:.4f} BA={base['balanced_accuracy']:.4f} "
           f"FPR={base['fpr']:.4f} | fitness(search-val)={base['search_fitness']:.5f}")
 
-    if dedup_eval is not None:
-        base_dd = dedup_eval.evaluate(full)
-        base_dd.update({"variant": "ALL", "n_selected": d, "search_fitness": base["search_fitness"]})
-        pd.DataFrame([base_dd]).to_csv(os.path.join(out_dir, "baseline_test_dedup.csv"), index=False)
-        print(f" Baseline ALL (test_dedup): macroF1={base_dd['macro_f1']:.4f} "
-              f"BA={base_dd['balanced_accuracy']:.4f} FPR={base_dd['fpr']:.4f}")
+    for key, evaluator in sensitivity.items():
+        result = evaluator.evaluate(full)
+        result.update({"variant": "ALL", "n_selected": d, "search_fitness": base["search_fitness"]})
+        pd.DataFrame([result]).to_csv(os.path.join(out_dir, f"baseline_{key}.csv"), index=False)
+        print(f" Baseline ALL ({key}): macroF1={result['macro_f1']:.4f} "
+              f"BA={result['balanced_accuracy']:.4f} FPR={result['fpr']:.4f}")
 
-    rows, rows_dedup, conv, diags, freq = [], [], [], [], []
+    rows, conv, diags, freq = [], [], [], []
+    sensitivity_rows = {key: [] for key in sensitivity}
     init_x_check, init_v_check = {}, {}
     for si, seed in enumerate(seeds):
         for v in balanced_order(si):
@@ -323,9 +334,9 @@ def run_dataset(name: str, bundle, args, out_dir: str):
             mask_str = "".join(map(str, res["best_mask"].tolist()))
             rows.append({**common_row, **ev, "mask": mask_str})
 
-            if dedup_eval is not None:
-                ev_dd = dedup_eval.evaluate(res["best_mask"])
-                rows_dedup.append({**common_row, **ev_dd, "mask": mask_str})
+            for key, evaluator in sensitivity.items():
+                scores = evaluator.evaluate(res["best_mask"])
+                sensitivity_rows[key].append({**common_row, **scores, "mask": mask_str})
 
             tr = res["trace"]
             conv.append(pd.DataFrame({"variant": v, "seed": seed,
@@ -334,8 +345,8 @@ def run_dataset(name: str, bundle, args, out_dir: str):
             diags.append(dg)
             freq.append(res["best_mask"])
             write_csv_atomic(pd.DataFrame(rows), os.path.join(out_dir, "runs.partial.csv"))
-            if rows_dedup:
-                write_csv_atomic(pd.DataFrame(rows_dedup), os.path.join(out_dir, "runs_test_dedup.partial.csv"))
+            for key, records in sensitivity_rows.items():
+                write_csv_atomic(pd.DataFrame(records), Path(out_dir) / f"runs_{key}.partial.csv")
             write_csv_atomic(conv[-1], checkpoint_dir / f"seed_{seed}_{v}_convergence.csv")
             write_csv_atomic(dg, checkpoint_dir / f"seed_{seed}_{v}_diagnostics.csv")
             cfg["completed_runs"] = len(rows)
@@ -360,10 +371,10 @@ def run_dataset(name: str, bundle, args, out_dir: str):
 
     contrasts = _save_stats(runs, args, out_dir, suffix="")
 
-    if dedup_eval is not None and rows_dedup:
-        runs_dd = pd.DataFrame(rows_dedup)
-        runs_dd.to_csv(os.path.join(out_dir, "runs_test_dedup.csv"), index=False)
-        _save_stats(runs_dd, args, out_dir, suffix="_test_dedup")
+    for key, records in sensitivity_rows.items():
+        subset_runs = pd.DataFrame(records)
+        subset_runs.to_csv(os.path.join(out_dir, f"runs_{key}.csv"), index=False)
+        _save_stats(subset_runs, args, out_dir, suffix=f"_{key}")
 
     make_plots(runs, conv_df, base, bundle.name, out_dir)
 

@@ -2,8 +2,7 @@
 
 Kode skripsi S1 Ilmu Komputer UGM: studi ablasi Lévy Flight (LF) dan Local Search
 (LS) pada Binary Horse Herd Optimization Algorithm, dengan UNSW-NB15 dan
-CIC-IDS2017. Revisi 10 Desember 2026 menyelaraskan alur data, statistik, dan
-pelaporan eksperimen dengan proposal.
+CIC-IDS2017. Revisi 17 Desember 2026 menambahkan evaluasi sensitivitas UNSW-NB15 sesuai Subbab 3.8 proposal.
 
 | Varian | LF | LS |
 |---|---|---|
@@ -50,8 +49,7 @@ Profil wajib dipilih agar parameter pilot dan utama tidak tercampur.
 Nilai bersama: populasi 20, data pencarian 2.000, rasio validasi 0,30, 5-NN,
 alpha 0,99, empat thread, dan satu kandidat LS per putaran. Nilai profil
 `main`, `pilot`, dan `quick` dikunci; gunakan `custom` untuk uji di luar protokol.
-`--quick` tetap tersedia sebagai alias `--profile quick`. Seed default dimulai
-dari 1000. Profil utama dengan dua dataset menghasilkan 240 pencarian.
+`--quick` tetap tersedia sebagai alias `--profile quick`. Profil utama menggunakan seed 1000–1029. Profil utama dengan dua dataset menghasilkan 240 pencarian.
 
 Profil `pilot` merekonstruksi parameter historis, termasuk menonaktifkan
 deduplikasi dev UNSW. Profil ini tidak menjamin keluaran bit-identik dengan
@@ -120,11 +118,61 @@ Profil utama menolak data pengembangan yang tidak cukup untuk pencarian
 2.000 baris dan latih akhir 20.000 baris. Jumlah search-train/validation dapat
 mendekati 1.400/600 karena kelompok fitur dipertahankan. Ukuran aktual dicatat.
 
-Pada UNSW, dev dideduplikasi secara internal; test utuh dan `test_dedup` tetap
-dievaluasi. `dataset_info.feature_overlap_dev_test` mencatat irisan fitur
-lintaspartisi serta konflik label. Audit ini tidak menghapus baris test.
-Jika terdapat irisan, laporkan nilainya dan batas penafsiran generalisasi.
-`test_dedup` hanya berarti deduplikasi internal test.
+## Tiga evaluasi UNSW-NB15
+
+Jalankan dari folder induk paket, dengan dua CSV UNSW di folder tersebut.
+
+```powershell
+python -m ablation_bhoa.run_pilot --profile main --dataset unsw --out results/unsw_main_01
+```
+
+Program menjalankan 120 pencarian pada UNSW (4 varian × 30 seed). Setiap
+mask terpilih dievaluasi pada ketiga set di bawah, begitu juga pembanding
+semua fitur. Sampel latih akhir, prapemrosesan dan mask sama di ketiga
+evaluasi. Setiap pemanggilan mengukur ulang pelatihan dan prediksi.
+Hasil uji tidak masuk ke fungsi fitness. Tidak ada pencarian tambahan.
+
+| Set uji | Aturan | Baris pada CSV proposal |
+|---|---|---:|
+| `test` | Berkas uji lengkap | 82.332 |
+| `test_dedup` | Hapus duplikat internal berdasarkan fitur dan label biner | 48.353 |
+| `test_no_overlap` | Hapus baris yang seluruh vektor fiturnya ada di data pengembangan | 61.481 |
+
+Kedua set sensitivitas dibentuk langsung dari berkas uji lengkap. Program
+membandingkan semua fitur asli (34 pada versi proposal) setelah normalisasi
+numerik dan penghapusan `id`, `attack_cat` dan target dari kunci. Perbandingan
+dilakukan sebelum seleksi fitur, pengodean dan penskalaan. Referensinya
+seluruh data pengembangan, termasuk baris yang tidak terpilih dalam 20.000
+sampel latih akhir. Konflik label tidak membatalkan kecocokan fitur.
+Duplikat di antara baris yang lolos tetap dipertahankan. Irisan nol untuk
+vektor lengkap tidak menjamin irisan nol setelah proyeksi ke fitur terpilih.
+
+Pada berkas proposal, 20.851 baris uji dikeluarkan dari set ketiga.
+Tersisa 32.601 baris normal dan 28.880 serangan. Angka ini dihitung dari
+data saat eksekusi. Proses berhenti sebelum pencarian jika satu set uji
+tidak memiliki kedua kelas. Pada profil utama, 82.984 duplikat internal
+dihapus dari data pengembangan sehingga tersisa 92.357 baris. Profil pilot
+mempertahankan data pengembangan mentah seperti pada uji awal.
+
+Di folder `UNSW-NB15`, keluaran tanpa akhiran berasal dari uji lengkap.
+Keluaran sensitivitas menggunakan akhiran `_test_dedup` dan `_test_no_overlap`.
+Untuk set ketiga, periksa berkas berikut.
+
+- `baseline_test_no_overlap.csv` memuat pembanding semua fitur.
+- `runs_test_no_overlap.csv` memuat metrik, matriks konfusi dan waktu per
+  pasangan varian dan seed. Berkas sementara memakai akhiran `.partial.csv`.
+- `summary_variants_test_no_overlap.csv` dan `contrasts_test_no_overlap.csv`
+  memuat ringkasan serta kontras eksploratif. Fitness, jumlah fitur dan waktu
+  pencarian berasal dari pencarian yang sama sehingga tidak boleh dihitung
+  lagi sebagai observasi independen.
+
+Di `run_config.json`, lihat `actual_sizes` dan `dataset_info`. Audit
+`feature_overlap_dev_test` membandingkan seluruh dev dengan uji utuh,
+`feature_overlap_final_train_test` membandingkan subsampel latih akhir
+dengan uji utuh dan `feature_overlap_dev_test_no_overlap` memverifikasi
+irisan nol. `test_no_overlap` menyimpan jumlah baris yang dikeluarkan,
+komposisi kelas dan SHA-256 indeks baris yang lolos (indeks berbasis nol
+berurutan sesuai berkas asal, integer 64-bit little-endian).
 
 ## Statistik dan pelaporan waktu
 
@@ -143,7 +191,7 @@ dalam proposal.
 Bootstrap utama memakai 10.000 replikasi dan seed 2026, diinisialisasi ulang
 per kontras. Sign-flip eksak dipakai untuk n ≤ 16; pada 30 seed digunakan
 100.000 pengacakan, seed 54321, dan koreksi tambah-satu. Holm mengoreksi tiga
-kontras per metrik/dataset; fitness konfirmatori, metrik lain eksploratif.
+kontras per metrik/dataset; hanya fitness pada laporan utama yang konfirmatori.
 Analisis menolak blok hilang, duplikat, dataset campuran, dan nilai tidak finite.
 
 Evaluasi akhir selalu melakukan fit/predict baru, termasuk untuk mask yang

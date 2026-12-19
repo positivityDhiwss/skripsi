@@ -195,14 +195,21 @@ def ablation_contrasts(runs: pd.DataFrame, metric: str, higher_is_better: bool,
                        n_boot: int = 10_000, seed: int = 2026, *,
                        expected_seeds: Optional[Sequence[int]] = None,
                        primary_test: str = "wilcoxon", primary_test_reason: Optional[str] = None,
-                       n_perm: int = 100_000, permutation_seed: int = 54321) -> pd.DataFrame:
+                       n_perm: int = 100_000, permutation_seed: int = 54321,
+                       interaction_test: str = "sign_flip",
+                       interaction_test_reason: Optional[str] = None) -> pd.DataFrame:
     """Kontras per metrik/dataset dengan metode yang dipilih sebelum nilai-p.
 
     primary_test memilih Wilcoxon atau uji tanda untuk Delta0 dan Delta1.
-    Uji interaksi tetap sign-flip. Pemilihan cadangan tidak dilakukan otomatis
+    Interaksi memakai sign_flip atau descriptive. Pemilihan cadangan tidak dilakukan otomatis
     dari nilai-p atau uji pendahuluan; alasan eksplisit wajib untuk uji tanda.
     Bootstrap menginisialisasi ulang RNG seed yang sama pada setiap kontras.
     """
+    if interaction_test not in ("sign_flip", "descriptive"):
+        raise ValueError("interaction_test harus sign_flip atau descriptive.")
+    interaction_reason = (interaction_test_reason or "").strip()
+    if interaction_test == "descriptive" and not interaction_reason:
+        raise ValueError("Alasan H3 deskriptif wajib dicatat.")
     if primary_test not in ("wilcoxon", "sign"):
         raise ValueError("primary_test harus 'wilcoxon' atau 'sign'.")
     reason = (primary_test_reason or "").strip()
@@ -237,6 +244,11 @@ def ablation_contrasts(runs: pd.DataFrame, metric: str, higher_is_better: bool,
             row["p_wilcoxon_method"] = "conditional_midrank_dynamic_programming"
             row["signflip_seed"] = np.nan
             row["signflip_replicates"] = np.nan
+        elif interaction_test == "descriptive":
+            row.update(p_wilcoxon=np.nan, p_sign=np.nan, p_primary=np.nan,
+                       primary_test="descriptive", primary_test_reason=interaction_reason,
+                       p_wilcoxon_method="not_applicable", signflip_seed=np.nan,
+                       signflip_replicates=0)
         else:
             row["p_wilcoxon"] = np.nan
             row["p_sign"] = np.nan
@@ -250,9 +262,16 @@ def ablation_contrasts(runs: pd.DataFrame, metric: str, higher_is_better: bool,
             row["p_wilcoxon_method"] = "not_applicable"
             row["signflip_seed"] = np.nan if exact else int(permutation_seed)
             row["signflip_replicates"] = (1 << int(d.size)) if exact else int(n_perm)
+        if interaction and interaction_reason:
+            row["primary_test_reason"] = interaction_reason
+        row["test_status"] = ("not_tested" if interaction and interaction_test == "descriptive"
+                              else "tested")
         rows.append(row)
     out = pd.DataFrame(rows)
-    out["p_holm"] = holm(out["p_primary"].tolist())
+    # H3 tetap menempati satu posisi dalam keluarga Holm. Jangan laporkan 1 sebagai p empiris.
+    skipped = out["test_status"] == "not_tested"
+    out["p_holm"] = holm(out["p_primary"].mask(skipped, 1.0).tolist())
+    out.loc[skipped, "p_holm"] = np.nan
     out["holm_family_size"] = 3
     return out
 

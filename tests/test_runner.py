@@ -111,7 +111,17 @@ class ExecutionTests(unittest.TestCase):
                 frame.to_csv(path, index=False)
             out = folder / "results"
             bundle = data.load_unsw(*paths)
-            runs, _ = runner.run_dataset("unsw", bundle, small_args(), str(out))
+            args = small_args()
+            args.interaction_test = "descriptive"
+            args.interaction_test_reason = "asimetri"
+            runs, _ = runner.run_dataset("unsw", bundle, args, str(out))
+            self.assertEqual(len(pd.read_csv(out / "scenario_consistency.csv")), 2)
+            self.assertFalse((out / "seed_sensitivity.csv").exists())
+            for suffix in ("", "_test_dedup", "_test_no_overlap"):
+                c = pd.read_csv(out / f"contrasts{suffix}.csv")
+                omitted = c[c.test_status == "not_tested"]
+                self.assertEqual(len(omitted), 4)
+                self.assertTrue(omitted.p_holm.isna().all())
             self.assertEqual(search.call_count, 8)
             cfg = json.loads((out / "run_config.json").read_text())
             self.assertEqual(cfg["status"], "complete")

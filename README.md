@@ -2,7 +2,8 @@
 
 Kode skripsi S1 Ilmu Komputer UGM: studi ablasi Lévy Flight (LF) dan Local Search
 (LS) pada Binary Horse Herd Optimization Algorithm, dengan UNSW-NB15 dan
-CIC-IDS2017. Revisi 17 Desember 2026 menambahkan evaluasi sensitivitas UNSW-NB15 sesuai Subbab 3.8 proposal.
+CIC-IDS2017. Revisi 19 Desember 2026 mencakup tiga skenario UNSW-NB15,
+Persamaan (3.5), sensitivitas seed dan pilihan H3 deskriptif.
 
 | Varian | LF | LS |
 |---|---|---|
@@ -22,7 +23,8 @@ Contoh berikut berlaku untuk PowerShell; perintah modul satu baris juga dapat
 digunakan pada shell lain.
 
 ```powershell
-git clone https://github.com/positivityDhiwss/skripsi.git ablation_bhoa
+git clone --branch main https://github.com/positivityDhiwss/skripsi.git ablation_bhoa
+git -C ablation_bhoa rev-parse HEAD
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r ablation_bhoa/requirements.txt
@@ -34,6 +36,12 @@ Jika revisi diterima sebagai patch, terapkan pada salinan commit acuan
 Periksa patch terlebih dahulu dengan `git apply --check` dari direktori
 repositori, lalu gunakan `git apply` pada berkas yang sama. Versi sumber aktual
 dan keadaan perubahan lokal selalu dicatat dalam `run_config.json`.
+
+Catat SHA dari perintah di atas. Untuk mengulang eksperimen pada salinan baru,
+gunakan `git -C ablation_bhoa checkout --detach SHA_TERCATAT` dengan SHA
+aktual sebelum instalasi. Commit `4d751d904059` pada Lampiran B adalah
+acuan historis dan belum mencakup analisis tambahan ini. Cabang Git
+`main` dan parameter eksperimen `--profile main` dipilih secara terpisah.
 
 ## Memilih profil
 
@@ -174,6 +182,32 @@ irisan nol. `test_no_overlap` menyimpan jumlah baris yang dikeluarkan,
 komposisi kelas dan SHA-256 indeks baris yang lolos (indeks berbasis nol
 berurutan sesuai berkas asal, integer 64-bit little-endian).
 
+## Konsistensi UNSW dan sensitivitas seed
+
+Setelah tiga evaluasi, `scenario_analysis.py` memadankan setiap baris menurut
+seed dan varian. Setiap skenario harus memuat keempat varian pada setiap seed
+yang diminta (120 baris untuk profil utama). Dataset, mask dan fitness wajib
+identik untuk satu pencarian. Saat membaca ulang CSV gunakan
+`pd.read_csv(path, dtype={"mask": str}, float_precision="round_trip")`
+agar nol di depan mask dan presisi skor terjaga.
+
+- `scenario_validation.json` mencatat seed, jumlah baris dan pemeriksaan pasangan.
+- `scenario_consistency.csv` memuat dua baris. Untuk LS nonaktif gunakan V1−V0,
+  untuk LS aktif V3−V2. Hitung 100 kali rerata selisih Macro-F1 berpasangan
+  dalam poin persentase, beserta minimum dan maksimum ketiga efek. Persamaan
+  (3.5) memakai 30 blok. Profil lain memakai jumlah bloknya sendiri.
+  Sebelum pembulatan, tiga tanda searah memberi `consistent_positive` atau
+  `consistent_negative`. Dua tanda berlawanan memberi `reversal`. Tiga nol
+  memberi `all_zero`. Nol bersama satu arah memberi `partial_positive` atau
+  `partial_negative`. Arah saja tidak menjamin signifikansi atau manfaat praktis.
+- `scenario_rankings.csv` mengurutkan rerata Macro-F1 skala 0–1 per skenario.
+  Peringkat 1 adalah yang tertinggi. Nilai sama berbagi peringkat, misalnya
+  1, 2, 2, 4. Pembanding seluruh fitur tetap terpisah.
+- `seed_sensitivity.csv` dibuat per dataset hanya untuk profil utama. Bandingkan
+  rerata Delta0, Delta1 dan I pada Y = −fitness untuk 1000–1029 dengan
+  1005–1029. Laporkan tanda dan selisih rerata 25 dikurangi 30. Kelompok
+  bersarang ini deskriptif, tanpa pencarian baru atau perubahan keputusan H1–H3.
+
 ## Statistik dan pelaporan waktu
 
 Wilcoxon menggunakan distribusi tanda kondisional atas midrank nonnol melalui
@@ -184,9 +218,21 @@ status `undefined_all_zero`; nilai-p tetap 1.
 Wilcoxon adalah pilihan awal untuk efek sederhana. Uji tanda dapat dipilih
 dengan `--primary-test sign --primary-test-reason "alasan metodologis"`.
 Metode dan alasan harus ditetapkan sebelum melihat nilai-p; kode tidak memilih
-uji berdasarkan signifikansi atau uji pendahuluan otomatis. Interaksi tetap
-memakai sign-flip. Klaim inferensial tetap memerlukan asumsi yang dijelaskan
-dalam proposal.
+uji berdasarkan signifikansi atau uji pendahuluan otomatis. Pilihan baku H3 adalah `--interaction-test sign_flip`.
+Jika invariansi pembalikan tanda atau independensi blok tidak dapat dibenarkan,
+tambahkan opsi berikut pada perintah eksperimen sebelum melihat hasil.
+
+```powershell
+--interaction-test descriptive --interaction-test-reason "Invariansi tanda tidak dapat dibenarkan"
+```
+
+Gunakan alasan metodologis aktual. Opsi berlaku untuk seluruh metrik dan
+skenario pada pemanggilan tersebut. Jika keputusan berbeda antar-dataset,
+jalankan per dataset dengan folder keluaran terpisah. Mode deskriptif tetap
+melaporkan rerata dan interval bootstrap interaksi tetapi melewati uji H3.
+Holm memakai (p1, p2, 1) dan hanya dua hasil pertama dilaporkan. Kolom
+`p_primary` dan `p_holm` untuk interaksi kosong, `test_status=not_tested`.
+Keputusan dan alasan tercatat di `run_config.json` serta tabel kontras.
 
 Bootstrap utama memakai 10.000 replikasi dan seed 2026, diinisialisasi ulang
 per kontras. Sign-flip eksak dipakai untuk n ≤ 16; pada 30 seed digunakan

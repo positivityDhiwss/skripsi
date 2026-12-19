@@ -30,6 +30,7 @@ from .bhoa import VARIANT_NAMES, BHOAParams, run_variant
 from .data import (FinalData, drop_constant_features, load_cicids, load_unsw, make_final_data,
                    make_search_data)
 from .evaluation import FinalEvaluator, make_fitness
+from .scenario_analysis import scenario_analysis, seed_sensitivity
 from .stats_analysis import ablation_contrasts, summarize_variants
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -79,6 +80,8 @@ def parse_args(argv=None):
     ap.add_argument("--analysis-seed", type=int, default=2026)
     ap.add_argument("--permutation-seed", type=int, default=54321)
     ap.add_argument("--n-perm", type=int, default=100000)
+    ap.add_argument("--interaction-test", choices=["sign_flip", "descriptive"], default="sign_flip")
+    ap.add_argument("--interaction-test-reason", help="alasan praeksperimen untuk pilihan H3")
     ap.add_argument("--primary-test", choices=["wilcoxon", "sign"], default="wilcoxon")
     ap.add_argument("--primary-test-reason", default=None,
                     help="alasan metode efek sederhana; wajib untuk uji tanda dan ditetapkan sebelum membaca nilai-p")
@@ -120,10 +123,12 @@ def parse_args(argv=None):
             ap.error("profil main CIC memerlukan --cicids, --cicids-test, dan --cicids-manifest dari builder")
     if a.profile == "pilot" and (a.cicids_test or a.cicids_manifest):
         ap.error("profil pilot memakai CSV pilot tunggal, bukan partisi utama")
+    if a.interaction_test == "descriptive" and not (a.interaction_test_reason or "").strip():
+        ap.error("--interaction-test descriptive memerlukan --interaction-test-reason")
     if a.primary_test == "sign" and not (a.primary_test_reason or "").strip():
         ap.error("--primary-test sign memerlukan --primary-test-reason")
     if not (a.primary_test_reason or "").strip():
-        a.primary_test_reason = "Wilcoxon sesuai rencana; kelayakan asumsi simetri ditinjau sebelum penafsiran."
+        a.primary_test_reason = "Wilcoxon sesuai rencana; kelayakan asumsi simetri ditinjau sebelum eksperimen."
     for key in ("seeds", "budget", "pop", "search_size", "k", "threads", "n_boot", "n_perm"):
         if getattr(a, key) <= 0:
             ap.error(f"{key} harus positif")
@@ -206,6 +211,7 @@ def _save_stats(runs: pd.DataFrame, args, out_dir: str, suffix: str = ""):
             runs, metric, higher_is_better=hib, n_boot=args.n_boot, seed=args.analysis_seed,
             expected_seeds=list(range(args.seed_base, args.seed_base + args.seeds)),
             primary_test=args.primary_test, primary_test_reason=args.primary_test_reason,
+            interaction_test=args.interaction_test, interaction_test_reason=args.interaction_test_reason,
             n_perm=args.n_perm, permutation_seed=args.permutation_seed)
         c["role"] = "primer (konfirmatori)" if metric == "fitness" and not suffix else "pendukung (eksploratif)"
         c["evaluation_set"] = suffix.lstrip("_") or "test"
@@ -216,6 +222,19 @@ def _save_stats(runs: pd.DataFrame, args, out_dir: str, suffix: str = ""):
     summarize_variants(runs, metrics).to_csv(os.path.join(out_dir, f"summary_variants{suffix}.csv"))
     contrasts_df.to_csv(os.path.join(out_dir, f"contrasts{suffix}.csv"), index=False)
     return contrasts_df
+
+
+def save_proposal_analysis(name, scenarios, args, out_dir):
+    """Simpan analisis tambahan setelah semua skenario selesai."""
+    seeds = list(range(args.seed_base, args.seed_base + args.seeds))
+    runs = scenarios["test"]
+    if name == "unsw" or len(scenarios) > 1:
+        effects, ranks, audit = scenario_analysis(scenarios, seeds)
+        write_csv_atomic(effects, Path(out_dir) / "scenario_consistency.csv")
+        write_csv_atomic(ranks, Path(out_dir) / "scenario_rankings.csv")
+        write_json_atomic(Path(out_dir) / "scenario_validation.json", audit)
+    if args.profile == "main":
+        write_csv_atomic(seed_sensitivity(runs), Path(out_dir) / "seed_sensitivity.csv")
 
 
 def run_dataset(name: str, bundle, args, out_dir: str):
@@ -283,7 +302,9 @@ def run_dataset(name: str, bundle, args, out_dir: str):
            "analysis": {"bootstrap_replicates": args.n_boot, "bootstrap_seed": args.analysis_seed,
                         "bootstrap_rng_reset_per_contrast": True,
                         "simple_effect_test": args.primary_test, "selection_reason": args.primary_test_reason,
-                        "interaction_test": "sign_flip", "permutations": args.n_perm,
+                        "interaction_test": args.interaction_test,
+                        "interaction_test_reason": args.interaction_test_reason,
+                        "permutations": args.n_perm if args.interaction_test == "sign_flip" else 0,
                         "permutation_seed": args.permutation_seed, "holm_family_per_dataset": 3},
            "env": environment_info(args.threads)}
     config_path = os.path.join(out_dir, "run_config.json")
@@ -371,10 +392,14 @@ def run_dataset(name: str, bundle, args, out_dir: str):
 
     contrasts = _save_stats(runs, args, out_dir, suffix="")
 
+    scenarios = {"test": runs}
     for key, records in sensitivity_rows.items():
         subset_runs = pd.DataFrame(records)
+        scenarios[key] = subset_runs
         subset_runs.to_csv(os.path.join(out_dir, f"runs_{key}.csv"), index=False)
         _save_stats(subset_runs, args, out_dir, suffix=f"_{key}")
+
+    save_proposal_analysis(name, scenarios, args, out_dir)
 
     make_plots(runs, conv_df, base, bundle.name, out_dir)
 
